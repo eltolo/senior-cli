@@ -268,6 +268,76 @@ python -m senior.main context --json --no-diff
 }
 ```
 
+## Política de Contexto y Seguridad
+
+### Qué archivos se envían al LLM
+
+SENIOR construye contexto automáticamente desde el directorio de trabajo:
+
+1. **Archivos prioritarios** (por nombre): `README.md`, `AGENTS.md`, `CLAUDE.md`, `OPENCODE.md`, `CONTEXT.md`
+2. **Glob patterns**: `docs/*.md`, `tickets/*.md`, `labs/*.md`
+3. **Archivos modificados por Git**: archivos con cambios staged o unstaged
+4. **Git diff**: diff de los últimos cambios (`git diff HEAD~1` o `git diff`)
+
+### Límites estrictos
+
+- **max_files**: 5 archivos máximo (configurable)
+- **max_chars_per_file**: 20.000 caracteres por archivo (configurable)
+- **max_total_chars**: 80.000 caracteres total incluyendo git diff (configurable)
+- Archivos que exceden el límite se truncan automáticamente
+
+### Filtro de seguridad
+
+Los siguientes patrones **nunca** se incluyen en el contexto enviado al LLM:
+
+| Patrón | Tipo |
+|--------|------|
+| `.env`, `.env.*` | Variables de entorno con secrets |
+| `*.pem`, `*.key`, `*.p12`, `*.pfx` | Claves criptográficas |
+| `secrets.*`, `*secret*`, `*credential*` | Archivos de secretos |
+| `id_rsa`, `id_ed25519` | Claves SSH |
+| `*.keystore`, `*.jks` | Keystores Java |
+| `.npmrc`, `.pypirc`, `.netrc` | Credenciales de package managers |
+
+### Auditoría con `senior context`
+
+Antes de enviar cualquier consulta, ejecutar:
+
+```bash
+senior context              # ver contexto completo
+senior context --json       # salida machine-readable
+senior context --no-diff    # sin git diff
+```
+
+Esto muestra exactamente qué archivos, cuántos caracteres y tokens se enviarán.
+
+### Cuándo usar cada comando desde Pi
+
+| Comando | Cuándo usar |
+|---------|-------------|
+| `senior_ask` | Decisiones de arquitectura, debugging general, opiniones de diseño |
+| `senior_quant` | Estrategias de trading, pricing de opciones, análisis cuantitativo BYMA/Merval |
+| `senior_review` | Revisión crítica de un archivo específico antes de mergear |
+| `senior_context` | Auditar contexto antes de consultar (no gasta tokens) |
+
+### Flujo recomendado para Pi
+
+1. **Auditar contexto primero**: el LLM llama `senior_context` para ver qué se enviará
+2. **Consultar**: el LLM llama `senior_ask` o `senior_quant` con la pregunta
+3. **Multi-turno**: usar `--project` y `--session` para mantener contexto entre consultas
+4. **Revisar archivo**: el LLM llama `senior_review` con la ruta del archivo
+
+### Reducir contexto
+
+Si la consulta desde Pi no necesita contexto del proyecto (pregunta teórica):
+
+```bash
+# Desde la extensión, el LLM puede omitir contexto usando el comando directo
+python -m senior.main ask "pregunta teórica" --json
+```
+
+El contexto siempre se construye desde el `cwd` del proyecto. Para consultas puramente teóricas, considerar ejecutar desde un directorio vacío.
+
 ## Notas
 
 - La herramienta no guarda claves API en el código ni en archivos de configuración.
@@ -275,3 +345,4 @@ python -m senior.main context --json --no-diff
 - Los archivos grandes se truncan automáticamente según los límites configurados.
 - **Fallback automático:** si el proveedor principal (DeepSeek `deepseek-reasoner`) falla, se intenta automáticamente con OpenAI `gpt-4o`. Usar `--provider` para forzar un proveedor específico (en ese caso no hay fallback).
 - **Modo JSON:** `--json` separa stdout (respuesta) de stderr (progreso). Incluye provider/modelo efectivo y metadata de contexto.
+- **Filtro de seguridad:** `.env`, claves, secretos y credenciales nunca se envían al LLM.

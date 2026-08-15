@@ -26,6 +26,26 @@ PRIORITY_GLOBS: List[str] = [
     "labs/*.md",
 ]
 
+# Archivos y patrones excluidos por seguridad (nunca se envian al LLM)
+SENSITIVE_PATTERNS: List[str] = [
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "secrets.*",
+    "*secret*",
+    "*credential*",
+    "id_rsa",
+    "id_ed25519",
+    "*.keystore",
+    "*.jks",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+]
+
 
 @dataclass
 class FileEntry:
@@ -216,8 +236,18 @@ class ContextBuilder:
     # Recoleccion de archivos prioritarios
     # ------------------------------------------------------------------
 
+    def _is_sensitive(self, rel_path: str) -> bool:
+        """Verifica si un archivo coincide con patrones sensibles."""
+        import fnmatch
+        name = Path(rel_path).name.lower()
+        for pattern in SENSITIVE_PATTERNS:
+            if fnmatch.fnmatch(name, pattern.lower()) or fnmatch.fnmatch(rel_path.lower(), pattern.lower()):
+                return True
+        return False
+
     def _collect_files(self) -> List[FileEntry]:
-        """Recolecta archivos prioritarios y modificados segun config."""
+        """Recolecta archivos prioritarios y modificados segun config.
+        Filtra archivos sensibles (.env, keys, secrets) por seguridad."""
         collected: List[FileEntry] = []
         seen: set[str] = set()
 
@@ -228,6 +258,8 @@ class ContextBuilder:
             candidate = self.project_dir / fname
             if candidate.exists() and candidate.is_file():
                 rel = str(candidate.relative_to(self.project_dir))
+                if self._is_sensitive(rel):
+                    continue
                 if rel not in seen:
                     entry = self._read_file_entry(candidate, rel, max_per)
                     collected.append(entry)
@@ -240,6 +272,8 @@ class ContextBuilder:
             for p in self.project_dir.glob(pattern):
                 if p.is_file() and p.suffix == ".md":
                     rel = str(p.relative_to(self.project_dir))
+                    if self._is_sensitive(rel):
+                        continue
                     if rel not in seen:
                         entry = self._read_file_entry(p, rel, max_per)
                         collected.append(entry)
@@ -251,6 +285,8 @@ class ContextBuilder:
                 candidate = self.project_dir / modpath
                 if candidate.exists() and candidate.is_file():
                     rel = str(candidate.relative_to(self.project_dir))
+                    if self._is_sensitive(rel):
+                        continue
                     if rel not in seen:
                         entry = self._read_file_entry(candidate, rel, max_per)
                         collected.append(entry)
