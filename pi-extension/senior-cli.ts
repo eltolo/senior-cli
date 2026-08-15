@@ -219,6 +219,38 @@ const seniorContextTool = defineTool({
 	},
 });
 
+const seniorGrahamSearchTool = defineTool({
+	name: "senior_graham_search",
+	label: "Senior Graham Search",
+	description:
+		"Search the Graham knowledge base (KB) for trading research, strategies, backtest results, and hypotheses. Returns document metadata (file, commit, date) and snippets. Read-only, no LLM call. Use to find relevant background before consulting senior_ask or senior_quant.",
+	parameters: Type.Object({
+		tema: Type.String({ description: "Topic to search in the Graham KB (e.g. 'pairs trading', 'GGAL', 'mean reversion')" }),
+		estrategia: Type.Optional(
+			Type.Boolean({ description: "Search only in strategies + hypotheses + experiments" }),
+		),
+		proyecto: Type.Optional(
+			Type.Boolean({ description: "Search only in results + decisions + logs" }),
+		),
+		max_results: Type.Optional(
+			Type.Number({ description: "Max documents to return (default 10, max 50)" }),
+		),
+	}),
+
+	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		const args = ["graham", params.tema, "--json"];
+		if (params.estrategia) args.push("--estrategia");
+		if (params.proyecto) args.push("--proyecto");
+		if (params.max_results) args.push("--max-results", String(params.max_results));
+
+		const result = runSenior(args, ctx.cwd);
+		return {
+			content: [{ type: "text", text: formatResult(result) }],
+			details: result,
+		};
+	},
+});
+
 // ------------------------------------------------------------------
 // Extension entry point
 // ------------------------------------------------------------------
@@ -228,6 +260,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool(seniorQuantTool);
 	pi.registerTool(seniorReviewTool);
 	pi.registerTool(seniorContextTool);
+	pi.registerTool(seniorGrahamSearchTool);
 
 	// Register /senior command for quick access
 	pi.registerCommand("senior", {
@@ -238,7 +271,8 @@ export default function (pi: ExtensionAPI) {
 					"Usage: /senior <question>\n" +
 					"  /senior quant <trading question>\n" +
 					"  /senior review <file path>\n" +
-					"  /senior context",
+					"  /senior context\n" +
+					"  /senior graham <topic>",
 					"info",
 				);
 				return;
@@ -255,6 +289,8 @@ export default function (pi: ExtensionAPI) {
 				cliArgs = ["review", rest];
 			} else if (subcommand === "context") {
 				cliArgs = ["context", "--no-diff"];
+			} else if (subcommand === "graham") {
+				cliArgs = ["graham", rest, "--json"];
 			} else {
 				cliArgs = ["ask", args];
 			}

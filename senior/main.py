@@ -20,6 +20,7 @@ from .config import SeniorConfig
 from .context_builder import ContextBuilder, BuiltContext, FileEntry
 from .providers import get_provider
 from .history import ChatHistory
+from .graham import query_kb, GrahamResult
 
 app = typer.Typer(
     name="senior",
@@ -64,6 +65,7 @@ def _format_user_prompt(
     ctx: BuiltContext,
     user_question: str,
     extra_file: Optional[FileEntry] = None,
+    graham_context: Optional[str] = None,
 ) -> str:
     """Compone el prompt del usuario con contexto + pregunta."""
     parts: list[str] = []
@@ -103,6 +105,11 @@ def _format_user_prompt(
         parts.append("```")
         parts.append(extra_file.content)
         parts.append("```")
+        parts.append("")
+
+    # Contexto de Graham KB
+    if graham_context:
+        parts.append(graham_context)
         parts.append("")
 
     parts.append("PREGUNTA:")
@@ -245,6 +252,9 @@ def ask(
     json_output: bool = typer.Option(
         False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
+    graham_context: Optional[str] = typer.Option(
+        None, "--graham-context", help="Consultar KB de Graham por tema e incluir antecedentes en el prompt."
+    ),
     save: bool = typer.Option(
         True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
     ),
@@ -253,7 +263,27 @@ def ask(
     config = SeniorConfig.load()
     ctx = _build_context(config)
     system_prompt = _load_prompt("ask")
-    user_prompt = _format_user_prompt(ctx, question)
+
+    # Consultar KB de Graham si se solicita
+    graham_text: Optional[str] = None
+    graham_meta: Optional[dict] = None
+    if graham_context:
+        _progress(f"Consultando KB de Graham: '{graham_context}'...", json_output)
+        gresult = query_kb(graham_context)
+        graham_text = gresult.format_for_prompt()
+        graham_meta = {
+            "graham_query": gresult.query,
+            "graham_hits": gresult.total_hits,
+            "graham_truncado": gresult.truncado,
+            "graham_version": gresult.version,
+            "graham_error": gresult.error,
+        }
+        if gresult.success:
+            _progress(f"KB de Graham: {gresult.total_hits} hits", json_output)
+        else:
+            _progress(f"KB de Graham error: {gresult.error}", json_output)
+
+    user_prompt = _format_user_prompt(ctx, question, graham_context=graham_text)
 
     # Resolver sesion de chat si hay proyecto
     chat_session = _resolve_chat_session(project, session)
@@ -274,7 +304,7 @@ def ask(
         raise typer.Exit(1)
 
     if json_output:
-        _emit_json({
+        payload = {
             "command": "ask",
             "success": True,
             "provider": result.provider,
@@ -287,7 +317,10 @@ def ask(
             "history_messages": len(history_messages) if history_messages else 0,
             "response": result.response,
             "timestamp": _dt.datetime.now().isoformat(),
-        })
+        }
+        if graham_meta:
+            payload.update(graham_meta)
+        _emit_json(payload)
     else:
         _print_response(result.response)
 
@@ -317,6 +350,9 @@ def quant(
     json_output: bool = typer.Option(
         False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
+    graham_context: Optional[str] = typer.Option(
+        None, "--graham-context", help="Consultar KB de Graham por tema e incluir antecedentes en el prompt."
+    ),
     save: bool = typer.Option(
         True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
     ),
@@ -325,7 +361,27 @@ def quant(
     config = SeniorConfig.load()
     ctx = _build_context(config)
     system_prompt = _load_prompt("quant")
-    user_prompt = _format_user_prompt(ctx, question)
+
+    # Consultar KB de Graham si se solicita
+    graham_text: Optional[str] = None
+    graham_meta: Optional[dict] = None
+    if graham_context:
+        _progress(f"Consultando KB de Graham: '{graham_context}'...", json_output)
+        gresult = query_kb(graham_context, estrategia=True)
+        graham_text = gresult.format_for_prompt()
+        graham_meta = {
+            "graham_query": gresult.query,
+            "graham_hits": gresult.total_hits,
+            "graham_truncado": gresult.truncado,
+            "graham_version": gresult.version,
+            "graham_error": gresult.error,
+        }
+        if gresult.success:
+            _progress(f"KB de Graham: {gresult.total_hits} hits", json_output)
+        else:
+            _progress(f"KB de Graham error: {gresult.error}", json_output)
+
+    user_prompt = _format_user_prompt(ctx, question, graham_context=graham_text)
 
     # Resolver sesion de chat si hay proyecto
     chat_session = _resolve_chat_session(project, session)
@@ -346,7 +402,7 @@ def quant(
         raise typer.Exit(1)
 
     if json_output:
-        _emit_json({
+        payload = {
             "command": "quant",
             "success": True,
             "provider": result.provider,
@@ -359,7 +415,10 @@ def quant(
             "history_messages": len(history_messages) if history_messages else 0,
             "response": result.response,
             "timestamp": _dt.datetime.now().isoformat(),
-        })
+        }
+        if graham_meta:
+            payload.update(graham_meta)
+        _emit_json(payload)
     else:
         _print_response(result.response)
 
@@ -389,6 +448,9 @@ def review(
     json_output: bool = typer.Option(
         False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
+    graham_context: Optional[str] = typer.Option(
+        None, "--graham-context", help="Consultar KB de Graham por tema e incluir antecedentes en el prompt."
+    ),
     save: bool = typer.Option(
         True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
     ),
@@ -406,7 +468,27 @@ def review(
         raise typer.Exit(1)
 
     system_prompt = _load_prompt("review")
-    user_prompt = _format_user_prompt(ctx, f"Revisar el archivo: {file_path}", extra_file=file_entry)
+
+    # Consultar KB de Graham si se solicita
+    graham_text: Optional[str] = None
+    graham_meta: Optional[dict] = None
+    if graham_context:
+        _progress(f"Consultando KB de Graham: '{graham_context}'...", json_output)
+        gresult = query_kb(graham_context)
+        graham_text = gresult.format_for_prompt()
+        graham_meta = {
+            "graham_query": gresult.query,
+            "graham_hits": gresult.total_hits,
+            "graham_truncado": gresult.truncado,
+            "graham_version": gresult.version,
+            "graham_error": gresult.error,
+        }
+        if gresult.success:
+            _progress(f"KB de Graham: {gresult.total_hits} hits", json_output)
+        else:
+            _progress(f"KB de Graham error: {gresult.error}", json_output)
+
+    user_prompt = _format_user_prompt(ctx, f"Revisar el archivo: {file_path}", extra_file=file_entry, graham_context=graham_text)
 
     # Resolver sesion de chat si hay proyecto
     chat_session = _resolve_chat_session(project, session)
@@ -427,7 +509,7 @@ def review(
         raise typer.Exit(1)
 
     if json_output:
-        _emit_json({
+        payload = {
             "command": "review",
             "success": True,
             "provider": result.provider,
@@ -442,7 +524,10 @@ def review(
             "history_messages": len(history_messages) if history_messages else 0,
             "response": result.response,
             "timestamp": _dt.datetime.now().isoformat(),
-        })
+        }
+        if graham_meta:
+            payload.update(graham_meta)
+        _emit_json(payload)
     else:
         _print_response(result.response)
 
@@ -606,6 +691,99 @@ def context(
         )
     )
     console.print()
+
+
+@app.command()
+def graham(
+    tema: str = typer.Argument(..., help="Tema a buscar en el KB de Graham."),
+    dirs: Optional[str] = typer.Option(
+        None, "--dir", help="Subdirectorios del KB separados por coma (ej: 05_estrategias,08_resultados)."
+    ),
+    estrategia: bool = typer.Option(
+        False, "--estrategia", help="Alias para buscar en estrategias+hipotesis+experimentos."
+    ),
+    proyecto: bool = typer.Option(
+        False, "--proyecto", help="Alias para buscar en resultados+decisiones+logs."
+    ),
+    max_results: int = typer.Option(
+        10, "--max-results", help="Maximo de documentos a retornar (1-50)."
+    ),
+    max_chars: int = typer.Option(
+        3000, "--max-chars", help="Limite de chars por snippet."
+    ),
+    no_snippet: bool = typer.Option(
+        False, "--no-snippet", help="Solo metadata, sin snippet de contenido."
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="Salida en formato JSON (machine-readable)."
+    ),
+) -> None:
+    """
+    Consulta read-only el KB canonico de Graham en .89 via SSH.
+    No llama a ningun LLM. Solo busca antecedentes.
+    """
+    _progress(f"Consultando KB de Graham: '{tema}'...", json_output)
+
+    dir_list = dirs.split(",") if dirs else None
+    gresult = query_kb(
+        tema=tema,
+        dirs=dir_list,
+        estrategia=estrategia,
+        proyecto=proyecto,
+        max_results=max_results,
+        max_chars=max_chars,
+        snippet=not no_snippet,
+    )
+
+    if json_output:
+        if gresult.success:
+            _emit_json({
+                "command": "graham",
+                "success": True,
+                "query": gresult.query,
+                "total_hits": gresult.total_hits,
+                "truncado": gresult.truncado,
+                "version": gresult.version,
+                "resultados": gresult.resultados,
+                "timestamp": _dt.datetime.now().isoformat(),
+            })
+        else:
+            _emit_json_error("graham", gresult.error or "Error desconocido", query=tema)
+    else:
+        if gresult.success:
+            console.print()
+            console.print(Panel(
+                f"[bold]Query:[/bold] {gresult.query}\n"
+                f"[bold]Hits:[/bold] {gresult.total_hits}"
+                f" {'(truncado)' if gresult.truncado else ''}\n"
+                f"[bold]Version:[/bold] {gresult.version}",
+                title="[bold cyan]KB de Graham[/bold cyan]",
+                border_style="cyan",
+            ))
+            console.print()
+            for r in gresult.resultados:
+                archivo = r.get("archivo", "?")
+                titulo = r.get("titulo", "") or archivo
+                commit = r.get("commit", "")
+                commit_fecha = r.get("commit_fecha", "")
+                tags = r.get("tags", [])
+                snippet = r.get("snippet", "")
+
+                console.print(f"[bold]### {titulo}[/bold]")
+                console.print(f"[dim]Archivo: {archivo}[/dim]")
+                if commit:
+                    console.print(f"[dim]Commit: {commit} ({commit_fecha})[/dim]")
+                if tags:
+                    console.print(f"[dim]Tags: {', '.join(tags)}[/dim]")
+                console.print()
+                if snippet:
+                    console.print(Markdown(snippet[:2000]))
+                console.print()
+                console.print("[dim]---[/dim]")
+                console.print()
+        else:
+            console.print(f"[red]Error:[/red] {gresult.error}")
+            raise typer.Exit(1)
 
 
 @app.command()

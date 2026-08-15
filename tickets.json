@@ -2,7 +2,7 @@
   {
     "id": "PI-001",
     "title": "Integrar SENIOR CLI con Pi mediante una extension global",
-    "description": "Permitir que Pi consulte a SENIOR como segunda opinion desde la conversacion, sin duplicar la logica de contexto ni las credenciales. Crear una extension TypeScript en ~/.pi/agent/extensions/ o un paquete instalable que registre las herramientas senior_ask, senior_quant, senior_review y senior_context. La extension debe invocar la CLI instalada, propagar el directorio de trabajo del proyecto y devolver el resultado al modelo.",
+    "description": "Permitir que Pi consulte a SENIOR como segunda opinion desde la conversacion, sin duplicar la logica de contexto ni las credenciales. Crear una extension TypeScript en ~/.pi/agent/extensions/ o un paquete instalable que registre las herramientas senior_ask, senior_quant, senior_review y senior_context. La extension debe invocar la CLI instalada, propagar el directorio de trabajo del proyecto y devolver el resultado al modelo. El cierre requiere validacion funcional por un cliente/tester: instalar dependencias Python, ejecutar senior ask --json, cargar la extension realmente en Pi, probar las cuatro herramientas y verificar la compatibilidad del import Type con la version instalada de Pi.",
     "status": "todo",
     "priority": "high",
     "created_at": "2026-08-15",
@@ -13,7 +13,11 @@
       "senior_quant y senior_review conservan sus parametros especificos",
       "La extension ejecuta la CLI con timeout y reporta errores de forma util",
       "Las API keys permanecen gestionadas por SENIOR y no se copian al codigo TypeScript",
-      "Existe una prueba manual documentada con pi --list-models o una sesion real de Pi"
+      "Existe una prueba manual documentada con pi --list-models o una sesion real de Pi",
+      "Las dependencias Python estan instaladas y senior ask --json devuelve JSON valido",
+      "La extension carga sin error en la version instalada de Pi",
+      "Las cuatro herramientas se ejecutan realmente desde una sesion de Pi",
+      "El import Type usa el paquete compatible con la version instalada de Pi"
     ],
     "depends_on": ["PI-002"]
   },
@@ -81,5 +85,107 @@
     "created_at": "2026-08-15",
     "tags": ["graham", "audit", "citations"],
     "depends_on": ["GRAHAM-PI-002"]
+  },
+  {
+    "id": "PI-004",
+    "title": "Separar usuario, proyecto y sesión en SENIOR CLI",
+    "description": "Agregar identidad explícita del consultante y separar sus tres dimensiones actuales: usuario (quién pregunta), proyecto (sobre qué código o dominio se consulta) y sesión (conversación persistente). Incorporar una opción --user, conservar --project para el proyecto de trabajo y --session para el hilo conversacional. El historial debe organizarse de forma inequívoca y las respuestas JSON deben incluir estos metadatos.",
+    "status": "todo",
+    "priority": "medium",
+    "created_at": "2026-08-15",
+    "tags": ["identity", "sessions", "history", "cli"],
+    "acceptance_criteria": [
+      "senior ask acepta --user, --project y --session de forma independiente",
+      "El directorio actual sigue determinando el contexto técnico por defecto",
+      "La identidad del usuario no se confunde con el nombre del proyecto",
+      "Dos usuarios pueden tener sesiones con el mismo nombre sin mezclar historial",
+      "Las respuestas JSON incluyen user, project y session",
+      "El README documenta comandos para Jorge y para agentes",
+      "La compatibilidad con el uso actual de --project y --session se mantiene"
+    ],
+    "depends_on": []
+  },
+  {
+    "id": "PI-005",
+    "title": "Excluir archivos sensibles del git diff global",
+    "description": "El filtro actual excluye .env, claves y secretos de la lista de archivos, pero el git diff global puede incluirlos. Filtrar paths sensibles del diff y verificarlo en senior context --json.",
+    "status": "todo",
+    "priority": "high",
+    "created_at": "2026-08-15",
+    "tags": ["security", "context", "critical"],
+    "acceptance_criteria": [
+      "Un .env modificado no aparece en el diff enviado al modelo",
+      "Archivos .key, .pem, secret y credential no aparecen en el diff",
+      "senior context --json confirma que el diff no contiene paths sensibles",
+      "Los diffs de archivos normales siguen funcionando",
+      "Existe un test automatizado para esta protección"
+    ],
+    "depends_on": []
+  },
+  {
+    "id": "PI-006",
+    "title": "Hacer configurables los patrones de archivos sensibles",
+    "description": "Mover SENSITIVE_PATTERNS a config.yaml bajo security.sensitive_patterns, conservando los defaults actuales y permitiendo agregar patrones propios.",
+    "status": "todo",
+    "priority": "high",
+    "created_at": "2026-08-15",
+    "tags": ["security", "config"],
+    "acceptance_criteria": [
+      "senior init genera security.sensitive_patterns",
+      "Los defaults actuales se mantienen",
+      "Un patrón agregado por el usuario excluye archivos del contexto",
+      "README documenta la configuración"
+    ],
+    "depends_on": []
+  },
+  {
+    "id": "PI-007",
+    "title": "Agregar tests unitarios para el filtro de contexto y seguridad",
+    "description": "Crear tests con pytest para _is_sensitive, recolección de archivos, límites de caracteres y exclusión de secretos en git diff.",
+    "status": "todo",
+    "priority": "high",
+    "created_at": "2026-08-15",
+    "tags": ["testing", "security", "quality"],
+    "acceptance_criteria": [
+      "pytest pasa localmente",
+      "Hay al menos 10 casos de patrones sensibles y archivos normales",
+      "Se prueba que .env y secretos no entran al contexto",
+      "Se prueba la salida JSON de ask"
+    ],
+    "depends_on": ["PI-005"]
+  },
+  {
+    "id": "PI-008",
+    "title": "Agregar --project-dir para fijar la raíz del proyecto",
+    "description": "Permitir que ask, quant, review, doc y context reciban --project-dir para construir contexto desde una raíz explícita, especialmente al ser invocados por la extensión global de Pi.",
+    "status": "todo",
+    "priority": "high",
+    "created_at": "2026-08-15",
+    "tags": ["pi", "cli", "integration"],
+    "acceptance_criteria": [
+      "senior context --project-dir funciona desde cualquier directorio",
+      "ask y review usan los archivos del proyecto indicado",
+      "La metadata JSON incluye project_dir",
+      "La extensión de Pi propaga --project-dir",
+      "README documenta la opción"
+    ],
+    "depends_on": ["PI-001"]
+  },
+  {
+    "id": "PI-009",
+    "title": "Agregar control de costos y límite diario de peticiones",
+    "description": "Reducir el riesgo de costos inesperados por fallback y agregar un límite opcional max_requests_per_day con registro auditable de uso en .senior/usage.json.",
+    "status": "todo",
+    "priority": "medium",
+    "created_at": "2026-08-15",
+    "tags": ["cost", "config", "usage"],
+    "acceptance_criteria": [
+      "El fallback económico es configurable",
+      "Se puede definir max_requests_per_day",
+      "Las peticiones se registran con fecha, comando y proveedor",
+      "Al alcanzar el límite se rechaza la petición con error claro",
+      "README documenta el control de costos"
+    ],
+    "depends_on": []
   }
 ]
