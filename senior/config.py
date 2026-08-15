@@ -1,0 +1,180 @@
+"""Carga y validacion de configuracion desde ~/.senior/config.yaml."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import yaml
+
+
+@dataclass
+class ProviderConfig:
+    """Configuracion de un proveedor individual."""
+
+    name: str
+    api_key_env: str
+    model: str
+
+
+@dataclass
+class LimitsConfig:
+    """Limites de contexto."""
+
+    max_files: int = 5
+    max_chars_per_file: int = 20000
+    max_total_chars: int = 80000
+
+
+@dataclass
+class ContextConfig:
+    """Que incluir en el contexto automatico."""
+
+    include_git_diff: bool = True
+    include_readme: bool = True
+    include_modified_files: bool = True
+
+
+@dataclass
+class SeniorConfig:
+    """Configuracion global de SENIOR CLI."""
+
+    default_provider: str = "deepseek"
+    default_model: str = "deepseek-reasoner"
+    fallback_provider: Optional[str] = "openai"
+    providers: Dict[str, ProviderConfig] = field(default_factory=dict)
+    limits: LimitsConfig = field(default_factory=LimitsConfig)
+    context: ContextConfig = field(default_factory=ContextConfig)
+
+    # ------------------------------------------------------------------
+    # Metodos de carga
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def default(cls) -> "SeniorConfig":
+        """Retorna configuracion por defecto con valores del spec."""
+        cfg = cls()
+        cfg.providers = {
+            "deepseek": ProviderConfig(
+                name="deepseek",
+                api_key_env="DEEPSEEK_API_KEY",
+                model="deepseek-reasoner",
+            ),
+            "openai": ProviderConfig(
+                name="openai",
+                api_key_env="OPENAI_API_KEY",
+                model="gpt-4o",
+            ),
+            "anthropic": ProviderConfig(
+                name="anthropic",
+                api_key_env="ANTHROPIC_API_KEY",
+                model="claude-opus-4-20250514",
+            ),
+        }
+        return cfg
+
+    @classmethod
+    def load(cls, config_path: Optional[Path] = None) -> "SeniorConfig":
+        """Carga configuracion desde YAML o devuelve defaults."""
+        if config_path is None:
+            config_path = cls._default_path()
+
+        if not config_path.exists():
+            return cls.default()
+
+        with open(config_path, "r", encoding="utf-8") as f:
+            raw: Dict[str, Any] = yaml.safe_load(f) or {}
+
+        return cls._from_dict(raw)
+
+    # ------------------------------------------------------------------
+    # Helpers internos
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _default_path() -> Path:
+        return Path.home() / ".senior" / "config.yaml"
+
+    @classmethod
+    def _from_dict(cls, raw: Dict[str, Any]) -> "SeniorConfig":
+        cfg = cls.default()
+
+        if "default_provider" in raw:
+            cfg.default_provider = str(raw["default_provider"])
+        if "default_model" in raw:
+            cfg.default_model = str(raw["default_model"])
+        if "fallback_provider" in raw:
+            fb = raw["fallback_provider"]
+            cfg.fallback_provider = str(fb) if fb else None
+
+        # Providers
+        raw_providers = raw.get("providers", {})
+        for pname, pdata in raw_providers.items():
+            cfg.providers[pname] = ProviderConfig(
+                name=pname,
+                api_key_env=str(pdata.get("api_key_env", "")),
+                model=str(pdata.get("model", cfg.default_model)),
+            )
+
+        # Limits
+        raw_limits = raw.get("limits", {})
+        if raw_limits:
+            cfg.limits = LimitsConfig(
+                max_files=int(raw_limits.get("max_files", cfg.limits.max_files)),
+                max_chars_per_file=int(
+                    raw_limits.get("max_chars_per_file", cfg.limits.max_chars_per_file)
+                ),
+                max_total_chars=int(
+                    raw_limits.get("max_total_chars", cfg.limits.max_total_chars)
+                ),
+            )
+
+        # Context
+        raw_ctx = raw.get("context", {})
+        if raw_ctx:
+            cfg.context = ContextConfig(
+                include_git_diff=bool(
+                    raw_ctx.get("include_git_diff", cfg.context.include_git_diff)
+                ),
+                include_readme=bool(
+                    raw_ctx.get("include_readme", cfg.context.include_readme)
+                ),
+                include_modified_files=bool(
+                    raw_ctx.get("include_modified_files", cfg.context.include_modified_files)
+                ),
+            )
+
+        return cfg
+
+    # ------------------------------------------------------------------
+    # API key resolution
+    # ------------------------------------------------------------------
+
+    def get_api_key(self, provider_name: Optional[str] = None) -> str:
+        """Resuelve la API key desde la variable de entorno configurada."""
+        pname = provider_name or self.default_provider
+        if pname not in self.providers:
+            raise ValueError(
+                f"Proveedor '{pname}' no encontrado en configuracion. "
+                f"Disponibles: {', '.join(self.providers.keys())}"
+            )
+        pconfig = self.providers[pname]
+        key = os.environ.get(pconfig.api_key_env, "")
+        if not key:
+            raise RuntimeError(
+                f"Falta la variable de entorno '{pconfig.api_key_env}' "
+                f"para el proveedor '{pname}'. "
+                f"Definila antes de ejecutar senior."
+            )
+        return key
+
+    def get_model(self, provider_name: Optional[str] = None) -> str:
+        """Retorna el modelo configurado para el proveedor."""
+        pname = provider_name or self.default_provider
+        if pname not in self.providers:
+            raise ValueError(
+                f"Proveedor '{pname}' no encontrado en configuracion."
+            )
+        return self.providers[pname].model
