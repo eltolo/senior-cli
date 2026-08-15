@@ -1,0 +1,55 @@
+[
+  {
+    "id": "PI-001",
+    "title": "Integrar SENIOR CLI con Pi mediante una extension global",
+    "description": "Permitir que Pi consulte a SENIOR como segunda opinion desde la conversacion, sin duplicar la logica de contexto ni las credenciales. Crear una extension TypeScript en ~/.pi/agent/extensions/ o un paquete instalable que registre las herramientas senior_ask, senior_quant, senior_review y senior_context. La extension debe invocar la CLI instalada, propagar el directorio de trabajo del proyecto y devolver el resultado al modelo.",
+    "status": "todo",
+    "priority": "high",
+    "created_at": "2026-08-15",
+    "tags": ["pi", "integration", "extension", "senior-cli"],
+    "acceptance_criteria": [
+      "Pi descubre y carga la extension sin configuracion manual por proyecto",
+      "El modelo puede llamar senior_ask con una pregunta y recibir la respuesta de SENIOR",
+      "senior_quant y senior_review conservan sus parametros especificos",
+      "La extension ejecuta la CLI con timeout y reporta errores de forma util",
+      "Las API keys permanecen gestionadas por SENIOR y no se copian al codigo TypeScript",
+      "Existe una prueba manual documentada con pi --list-models o una sesion real de Pi"
+    ],
+    "depends_on": ["PI-002"]
+  },
+  {
+    "id": "PI-002",
+    "title": "Agregar salida machine-readable a SENIOR CLI",
+    "description": "Agregar una salida estable para integraciones como Pi. Los comandos ask, quant, review y context deben soportar --json o --plain, evitando que Rich markup, paneles y mensajes de progreso contaminen la respuesta consumida por otra herramienta. El formato JSON debe incluir comando, proveedor/modelo utilizado, respuesta, errores y metadatos basicos de contexto.",
+    "status": "done",
+    "priority": "high",
+    "created_at": "2026-08-15",
+    "tags": ["cli", "api", "json", "integration"],
+    "acceptance_criteria": [
+      "senior ask --json devuelve JSON valido por stdout",
+      "Los mensajes de progreso y errores se separan correctamente de stdout o stderr",
+      "El resultado indica proveedor y modelo efectivos, incluido el fallback",
+      "Los errores devuelven un codigo de salida distinto de cero y un esquema consistente",
+      "La salida por defecto actual sigue siendo compatible para uso interactivo",
+      "README documenta el contrato de salida y ejemplos de consumo"
+    ],
+    "depends_on": []
+  },
+  {
+    "id": "PI-003",
+    "title": "Definir politica de contexto y seguridad para consultas desde Pi",
+    "description": "Documentar y probar como se combina el contexto que Pi ya conoce con el contexto automatico de SENIOR. Evitar duplicacion excesiva, filtracion de secretos o envio accidental de .env, claves, historiales y archivos fuera del proyecto. Incorporar una opcion explicita para limitar contexto cuando la consulta provenga de Pi.",
+    "status": "todo",
+    "priority": "medium",
+    "created_at": "2026-08-15",
+    "tags": ["security", "context", "pi", "documentation"],
+    "acceptance_criteria": [
+      "Se documenta que archivos y diffs puede enviar SENIOR",
+      "Se verifica que .env y secretos no se incorporan al contexto",
+      "Se define cuando usar senior_ask frente a senior_review o senior_quant",
+      "La integracion permite desactivar o reducir el contexto automatico",
+      "README incluye un flujo recomendado para Pi"
+    ],
+    "depends_on": ["PI-001", "PI-002"]
+  }
+]

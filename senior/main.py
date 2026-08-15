@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import datetime as _dt
+import json as _json
+import sys as _sys
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import typer
 from rich.console import Console
@@ -24,6 +27,17 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+_stderr_console = Console(stderr=True)
+
+
+@dataclass
+class ProviderResult:
+    """Resultado de una llamada al provider con metadata."""
+    response: str
+    provider: str
+    model: str
+    fallback_used: bool = False
+    error: Optional[str] = None
 
 # ------------------------------------------------------------------
 # Helpers
@@ -103,12 +117,15 @@ def _call_provider(
     user_prompt: str,
     provider: Optional[str] = None,
     history_messages: Optional[list[dict[str, str]]] = None,
-) -> str:
+    json_mode: bool = False,
+) -> ProviderResult:
     """
     Instancia el proveedor y ejecuta la llamada.
     Si falla el proveedor principal y hay fallback configurado, intenta el fallback.
+    Retorna ProviderResult con response, provider, model y fallback_used.
     """
     pname = provider or config.default_provider
+    out = _stderr_console.print if json_mode else console.print
 
     # Construir cadena de proveedores a intentar: [principal] + [fallback]
     chain: list[str] = [pname]
@@ -124,21 +141,24 @@ def _call_provider(
             provider_cls = get_provider(current_name)
             instance = provider_cls(api_key=api_key, model=model)
             if is_fallback:
-                console.print(f"[yellow]Proveedor '{chain[0]}' fallo. Usando fallback '{current_name}'...[/yellow]")
-            return instance.chat(
+                out(f"[yellow]Proveedor '{chain[0]}' fallo. Usando fallback '{current_name}'...[/yellow]")
+            response_text = instance.chat(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 history_messages=history_messages,
             )
+            return ProviderResult(
+                response=response_text,
+                provider=current_name,
+                model=model,
+                fallback_used=is_fallback,
+            )
         except Exception as exc:
             last_error = exc
             if is_fallback:
-                # El fallback tambien fallo
                 raise
-            # Si no es fallback, continuar al siguiente en la cadena
             continue
 
-    # Si llegamos aqui, el primer proveedor fallo y no habia fallback
     if last_error:
         raise last_error
     raise RuntimeError("No se pudo completar la llamada a ningun proveedor.")
@@ -177,6 +197,34 @@ def _print_response(text: str) -> None:
     console.print()
 
 
+def _emit_json(payload: dict[str, Any]) -> None:
+    """Imprime JSON a stdout. Usado cuando --json esta activo."""
+    _sys.stdout.write(_json.dumps(payload, ensure_ascii=False, indent=2))
+    _sys.stdout.write("\n")
+    _sys.stdout.flush()
+
+
+def _emit_json_error(command: str, error: str, **extra: Any) -> None:
+    """Imprime un error en formato JSON a stdout y termina con exit 1."""
+    payload: dict[str, Any] = {
+        "command": command,
+        "error": error,
+        "success": False,
+        "timestamp": _dt.datetime.now().isoformat(),
+    }
+    payload.update(extra)
+    _emit_json(payload)
+    raise typer.Exit(1)
+
+
+def _progress(msg: str, json_mode: bool = False) -> None:
+    """Imprime mensaje de progreso. Va a stderr en modo JSON."""
+    if json_mode:
+        _stderr_console.print(f"[dim]{msg}[/dim]")
+    else:
+        console.print(f"[dim]{msg}[/dim]")
+
+
 # ------------------------------------------------------------------
 # Comandos
 # ------------------------------------------------------------------
@@ -193,6 +241,9 @@ def ask(
     ),
     session: Optional[str] = typer.Option(
         None, "--session", help="Sesion de chat dentro del proyecto (default: 'default')."
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
     save: bool = typer.Option(
         True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
@@ -211,26 +262,44 @@ def ask(
         chat, sess_id = chat_session
         history_messages = chat.build_history_messages(sess_id)
         if history_messages:
-            console.print(f"[dim]Historial cargado: {len(history_messages)} mensajes previos[/dim]")
+            _progress(f"Historial cargado: {len(history_messages)} mensajes previos", json_output)
 
-    console.print("[dim]Enviando consulta al modelo...[/dim]")
+    _progress("Enviando consulta al modelo...", json_output)
     try:
-        response = _call_provider(config, system_prompt, user_prompt, provider, history_messages)
+        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output)
     except Exception as exc:
+        if json_output:
+            _emit_json_error("ask", str(exc))
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(1)
 
-    _print_response(response)
+    if json_output:
+        _emit_json({
+            "command": "ask",
+            "success": True,
+            "provider": result.provider,
+            "model": result.model,
+            "fallback_used": result.fallback_used,
+            "project": ctx.project_name,
+            "git_branch": ctx.git_branch,
+            "context_chars": ctx.total_chars,
+            "context_tokens_approx": ctx.total_tokens_approx,
+            "history_messages": len(history_messages) if history_messages else 0,
+            "response": result.response,
+            "timestamp": _dt.datetime.now().isoformat(),
+        })
+    else:
+        _print_response(result.response)
 
     # Guardar en chat history si hay proyecto
     if chat_session:
         chat, sess_id = chat_session
-        chat.save_turn(sess_id, user_prompt, response)
-        console.print(f"[dim]Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'[/dim]")
+        chat.save_turn(sess_id, user_prompt, result.response)
+        _progress(f"Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'", json_output)
 
     if save:
-        _save_history("ask", response)
-        console.print("[dim]Respuesta guardada en .senior/history/[/dim]")
+        _save_history("ask", result.response)
+        _progress("Respuesta guardada en .senior/history/", json_output)
 
 
 @app.command()
@@ -244,6 +313,9 @@ def quant(
     ),
     session: Optional[str] = typer.Option(
         None, "--session", help="Sesion de chat dentro del proyecto (default: 'default')."
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
     save: bool = typer.Option(
         True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
@@ -262,26 +334,44 @@ def quant(
         chat, sess_id = chat_session
         history_messages = chat.build_history_messages(sess_id)
         if history_messages:
-            console.print(f"[dim]Historial cargado: {len(history_messages)} mensajes previos[/dim]")
+            _progress(f"Historial cargado: {len(history_messages)} mensajes previos", json_output)
 
-    console.print("[dim]Enviando consulta quant al modelo...[/dim]")
+    _progress("Enviando consulta quant al modelo...", json_output)
     try:
-        response = _call_provider(config, system_prompt, user_prompt, provider, history_messages)
+        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output)
     except Exception as exc:
+        if json_output:
+            _emit_json_error("quant", str(exc))
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(1)
 
-    _print_response(response)
+    if json_output:
+        _emit_json({
+            "command": "quant",
+            "success": True,
+            "provider": result.provider,
+            "model": result.model,
+            "fallback_used": result.fallback_used,
+            "project": ctx.project_name,
+            "git_branch": ctx.git_branch,
+            "context_chars": ctx.total_chars,
+            "context_tokens_approx": ctx.total_tokens_approx,
+            "history_messages": len(history_messages) if history_messages else 0,
+            "response": result.response,
+            "timestamp": _dt.datetime.now().isoformat(),
+        })
+    else:
+        _print_response(result.response)
 
     # Guardar en chat history si hay proyecto
     if chat_session:
         chat, sess_id = chat_session
-        chat.save_turn(sess_id, user_prompt, response)
-        console.print(f"[dim]Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'[/dim]")
+        chat.save_turn(sess_id, user_prompt, result.response)
+        _progress(f"Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'", json_output)
 
     if save:
-        _save_history("quant", response)
-        console.print("[dim]Respuesta guardada en .senior/history/[/dim]")
+        _save_history("quant", result.response)
+        _progress("Respuesta guardada en .senior/history/", json_output)
 
 
 @app.command()
@@ -296,6 +386,9 @@ def review(
     session: Optional[str] = typer.Option(
         None, "--session", help="Sesion de chat dentro del proyecto (default: 'default')."
     ),
+    json_output: bool = typer.Option(
+        False, "--json", help="Salida en formato JSON (machine-readable)."
+    ),
     save: bool = typer.Option(
         True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
     ),
@@ -307,6 +400,8 @@ def review(
     try:
         ctx, file_entry = builder.build_for_review(file_path)
     except FileNotFoundError as exc:
+        if json_output:
+            _emit_json_error("review", str(exc), file_path=file_path)
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(1)
 
@@ -320,26 +415,46 @@ def review(
         chat, sess_id = chat_session
         history_messages = chat.build_history_messages(sess_id)
         if history_messages:
-            console.print(f"[dim]Historial cargado: {len(history_messages)} mensajes previos[/dim]")
+            _progress(f"Historial cargado: {len(history_messages)} mensajes previos", json_output)
 
-    console.print(f"[dim]Revisando {file_entry.path} ({file_entry.chars} chars)...[/dim]")
+    _progress(f"Revisando {file_entry.path} ({file_entry.chars} chars)...", json_output)
     try:
-        response = _call_provider(config, system_prompt, user_prompt, provider, history_messages)
+        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output)
     except Exception as exc:
+        if json_output:
+            _emit_json_error("review", str(exc), file_path=file_path)
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(1)
 
-    _print_response(response)
+    if json_output:
+        _emit_json({
+            "command": "review",
+            "success": True,
+            "provider": result.provider,
+            "model": result.model,
+            "fallback_used": result.fallback_used,
+            "file_path": file_entry.path,
+            "file_chars": file_entry.chars,
+            "project": ctx.project_name,
+            "git_branch": ctx.git_branch,
+            "context_chars": ctx.total_chars,
+            "context_tokens_approx": ctx.total_tokens_approx,
+            "history_messages": len(history_messages) if history_messages else 0,
+            "response": result.response,
+            "timestamp": _dt.datetime.now().isoformat(),
+        })
+    else:
+        _print_response(result.response)
 
     # Guardar en chat history si hay proyecto
     if chat_session:
         chat, sess_id = chat_session
-        chat.save_turn(sess_id, user_prompt, response)
-        console.print(f"[dim]Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'[/dim]")
+        chat.save_turn(sess_id, user_prompt, result.response)
+        _progress(f"Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'", json_output)
 
     if save:
-        _save_history("review", response)
-        console.print("[dim]Respuesta guardada en .senior/history/[/dim]")
+        _save_history("review", result.response)
+        _progress("Respuesta guardada en .senior/history/", json_output)
 
 
 @app.command()
@@ -353,6 +468,9 @@ def doc(
     ),
     session: Optional[str] = typer.Option(
         None, "--session", help="Sesion de chat dentro del proyecto (default: 'default')."
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
     save: bool = typer.Option(
         True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
@@ -371,32 +489,53 @@ def doc(
         chat, sess_id = chat_session
         history_messages = chat.build_history_messages(sess_id)
         if history_messages:
-            console.print(f"[dim]Historial cargado: {len(history_messages)} mensajes previos[/dim]")
+            _progress(f"Historial cargado: {len(history_messages)} mensajes previos", json_output)
 
-    console.print("[dim]Generando documentacion...[/dim]")
+    _progress("Generando documentacion...", json_output)
     try:
-        response = _call_provider(config, system_prompt, user_prompt, provider, history_messages)
+        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output)
     except Exception as exc:
+        if json_output:
+            _emit_json_error("doc", str(exc))
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(1)
 
-    _print_response(response)
+    if json_output:
+        _emit_json({
+            "command": "doc",
+            "success": True,
+            "provider": result.provider,
+            "model": result.model,
+            "fallback_used": result.fallback_used,
+            "project": ctx.project_name,
+            "git_branch": ctx.git_branch,
+            "context_chars": ctx.total_chars,
+            "context_tokens_approx": ctx.total_tokens_approx,
+            "history_messages": len(history_messages) if history_messages else 0,
+            "response": result.response,
+            "timestamp": _dt.datetime.now().isoformat(),
+        })
+    else:
+        _print_response(result.response)
 
     # Guardar en chat history si hay proyecto
     if chat_session:
         chat, sess_id = chat_session
-        chat.save_turn(sess_id, user_prompt, response)
-        console.print(f"[dim]Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'[/dim]")
+        chat.save_turn(sess_id, user_prompt, result.response)
+        _progress(f"Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'", json_output)
 
     if save:
-        _save_history("doc", response)
-        console.print("[dim]Respuesta guardada en .senior/history/[/dim]")
+        _save_history("doc", result.response)
+        _progress("Respuesta guardada en .senior/history/", json_output)
 
 
 @app.command()
 def context(
     show_diff: bool = typer.Option(
         True, "--diff/--no-diff", help="Mostrar el diff de git completo."
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
 ) -> None:
     """
@@ -405,6 +544,26 @@ def context(
     """
     config = SeniorConfig.load()
     ctx = _build_context(config)
+
+    if json_output:
+        _emit_json({
+            "command": "context",
+            "success": True,
+            "project": ctx.project_name,
+            "git_branch": ctx.git_branch,
+            "stack_hints": ctx.stack_hints,
+            "total_chars": ctx.total_chars,
+            "total_tokens_approx": ctx.total_tokens_approx,
+            "max_total_chars": config.limits.max_total_chars,
+            "max_files": config.limits.max_files,
+            "files": [
+                {"path": fe.path, "chars": fe.chars, "truncated": fe.truncated}
+                for fe in ctx.files
+            ],
+            "git_diff": ctx.git_diff if show_diff else None,
+            "timestamp": _dt.datetime.now().isoformat(),
+        })
+        return
 
     # Panel de resumen
     summary = ctx.render_summary()

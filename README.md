@@ -199,9 +199,79 @@ gitpython
 
 > **Nota:** DeepSeek usa el SDK de `openai` con `base_url` custom (`https://api.deepseek.com/v1`), no requiere un paquete adicional.
 
+## Salida JSON (--json)
+
+Todos los comandos (`ask`, `quant`, `review`, `doc`, `context`) soportan `--json` para integraciones machine-readable. En modo JSON:
+
+- **stdout** contiene únicamente el JSON (respuesta + metadata)
+- **stderr** contiene mensajes de progreso (Rich)
+- Exit code 0 = éxito, exit code 1 = error (con JSON de error en stdout)
+
+### Esquema de respuesta exitosa
+
+```json
+{
+  "command": "ask",
+  "success": true,
+  "provider": "deepseek",
+  "model": "deepseek-reasoner",
+  "fallback_used": false,
+  "project": "mi_proyecto",
+  "git_branch": "main",
+  "context_chars": 12345,
+  "context_tokens_approx": 3086,
+  "history_messages": 4,
+  "response": "Respuesta del modelo...",
+  "timestamp": "2026-08-15T18:57:06.627344"
+}
+```
+
+### Esquema de error
+
+```json
+{
+  "command": "ask",
+  "error": "Descripción del error",
+  "success": false,
+  "timestamp": "2026-08-15T18:57:06.627344"
+}
+```
+
+### Ejemplo de consumo desde Pi
+
+```bash
+python -m senior.main quant "critica esta estrategia" --json | jq .response
+```
+
+### Ejemplo: context --json
+
+```bash
+python -m senior.main context --json --no-diff
+```
+
+```json
+{
+  "command": "context",
+  "success": true,
+  "project": "senior_cli",
+  "git_branch": "main",
+  "stack_hints": ["Python"],
+  "total_chars": 46421,
+  "total_tokens_approx": 11605,
+  "max_total_chars": 80000,
+  "max_files": 5,
+  "files": [
+    {"path": "README.md", "chars": 4635, "truncated": false}
+  ],
+  "git_diff": null,
+  "timestamp": "2026-08-15T18:57:06.627344"
+}
+```
+
 ## Notas
 
 - La herramienta no guarda claves API en el código ni en archivos de configuración.
 - `senior context` es la forma de auditar qué se envía antes de gastar tokens.
 - Los archivos grandes se truncan automáticamente según los límites configurados.
 - **Fallback automático:** si el proveedor principal (DeepSeek `deepseek-reasoner`) falla, se intenta automáticamente con OpenAI `gpt-4o`. Usar `--provider` para forzar un proveedor específico (en ese caso no hay fallback).
+- **Modo JSON:** `--json` separa stdout (respuesta) de stderr (progreso). Incluye provider/modelo efectivo y metadata de contexto.
