@@ -51,5 +51,35 @@
       "README incluye un flujo recomendado para Pi"
     ],
     "depends_on": ["PI-001", "PI-002"]
+  },
+  {
+    "id": "GRAHAM-PI-002",
+    "title": "Consumir contexto read-only de Graham en SENIOR CLI",
+    "description": "Agregar una opcion como --graham-context a senior ask, quant y review para consultar antecedentes del KB canonico de Graham en .89 e incorporarlos al prompt con limites, fuente, fecha y commit.",
+    "status": "todo",
+    "priority": "high",
+    "created_at": "2026-08-15",
+    "tags": ["graham", "context", "ssh", "senior-cli"],
+    "depends_on": ["GRAHAM-PI-001"]
+  },
+  {
+    "id": "GRAHAM-PI-003",
+    "title": "Exponer consulta de Graham como herramienta para Pi",
+    "description": "Una vez disponible la integracion de SENIOR, registrar senior_graham_search o equivalente en la extension global de Pi, con acceso unicamente read-only y respuestas acotadas.",
+    "status": "todo",
+    "priority": "medium",
+    "created_at": "2026-08-15",
+    "tags": ["graham", "pi", "extension"],
+    "depends_on": ["GRAHAM-PI-002"]
+  },
+  {
+    "id": "GRAHAM-PI-004",
+    "title": "Exigir citas de fuente en contexto de Graham",
+    "description": "Las respuestas generadas con antecedentes de Graham deben identificar archivo, fecha y commit o version del KB consultado; no se deben presentar resultados sin trazabilidad.",
+    "status": "todo",
+    "priority": "medium",
+    "created_at": "2026-08-15",
+    "tags": ["graham", "audit", "citations"],
+    "depends_on": ["GRAHAM-PI-002"]
   }
 ]
