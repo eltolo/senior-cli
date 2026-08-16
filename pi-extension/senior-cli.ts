@@ -121,13 +121,25 @@ const seniorAskTool = defineTool({
 		session: Type.Optional(
 			Type.String({ description: "Session name within the project (default: 'default')" }),
 		),
+		user: Type.Optional(
+			Type.String({ description: "Identity of the consultant (namespaces chat history)" }),
+		),
+		project_dir: Type.Optional(
+			Type.String({ description: "Root directory of the project for context building" }),
+		),
+		graham_context: Type.Optional(
+			Type.String({ description: "Topic to query in Graham KB and include as background" }),
+		),
 	}),
 
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-		const args = ["ask", params.question];
+		const args = ["ask", params.question, "--json"];
 		if (params.provider) args.push("--provider", params.provider);
 		if (params.project) args.push("--project", params.project);
 		if (params.session) args.push("--session", params.session);
+		if (params.user) args.push("--user", params.user);
+		if (params.project_dir) args.push("--project-dir", params.project_dir);
+		if (params.graham_context) args.push("--graham-context", params.graham_context);
 
 		const result = runSenior(args, ctx.cwd);
 		return {
@@ -153,13 +165,25 @@ const seniorQuantTool = defineTool({
 		session: Type.Optional(
 			Type.String({ description: "Session name within the project (default: 'default')" }),
 		),
+		user: Type.Optional(
+			Type.String({ description: "Identity of the consultant (namespaces chat history)" }),
+		),
+		project_dir: Type.Optional(
+			Type.String({ description: "Root directory of the project for context building" }),
+		),
+		graham_context: Type.Optional(
+			Type.String({ description: "Topic to query in Graham KB and include as background" }),
+		),
 	}),
 
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-		const args = ["quant", params.question];
+		const args = ["quant", params.question, "--json"];
 		if (params.provider) args.push("--provider", params.provider);
 		if (params.project) args.push("--project", params.project);
 		if (params.session) args.push("--session", params.session);
+		if (params.user) args.push("--user", params.user);
+		if (params.project_dir) args.push("--project-dir", params.project_dir);
+		if (params.graham_context) args.push("--graham-context", params.graham_context);
 
 		const result = runSenior(args, ctx.cwd);
 		return {
@@ -185,13 +209,25 @@ const seniorReviewTool = defineTool({
 		session: Type.Optional(
 			Type.String({ description: "Session name within the project (default: 'default')" }),
 		),
+		user: Type.Optional(
+			Type.String({ description: "Identity of the consultant (namespaces chat history)" }),
+		),
+		project_dir: Type.Optional(
+			Type.String({ description: "Root directory of the project for context building" }),
+		),
+		graham_context: Type.Optional(
+			Type.String({ description: "Topic to query in Graham KB and include as background" }),
+		),
 	}),
 
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-		const args = ["review", params.file_path];
+		const args = ["review", params.file_path, "--json"];
 		if (params.provider) args.push("--provider", params.provider);
 		if (params.project) args.push("--project", params.project);
 		if (params.session) args.push("--session", params.session);
+		if (params.user) args.push("--user", params.user);
+		if (params.project_dir) args.push("--project-dir", params.project_dir);
+		if (params.graham_context) args.push("--graham-context", params.graham_context);
 
 		const result = runSenior(args, ctx.cwd);
 		return {
@@ -210,11 +246,15 @@ const seniorContextTool = defineTool({
 		show_diff: Type.Optional(
 			Type.Boolean({ description: "Include git diff in the output (default: true)" }),
 		),
+		project_dir: Type.Optional(
+			Type.String({ description: "Root directory of the project for context building" }),
+		),
 	}),
 
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-		const args = ["context"];
+		const args = ["context", "--json"];
 		if (params.show_diff === false) args.push("--no-diff");
+		if (params.project_dir) args.push("--project-dir", params.project_dir);
 
 		const result = runSenior(args, ctx.cwd);
 		return {
@@ -289,15 +329,15 @@ export default function (pi: ExtensionAPI) {
 
 			let cliArgs: string[];
 			if (subcommand === "quant") {
-				cliArgs = ["quant", rest];
+				cliArgs = ["quant", rest, "--json"];
 			} else if (subcommand === "review") {
-				cliArgs = ["review", rest];
+				cliArgs = ["review", rest, "--json"];
 			} else if (subcommand === "context") {
-				cliArgs = ["context", "--no-diff"];
+				cliArgs = ["context", "--json", "--no-diff"];
 			} else if (subcommand === "graham") {
 				cliArgs = ["graham", rest, "--json"];
 			} else {
-				cliArgs = ["ask", args];
+				cliArgs = ["ask", args, "--json"];
 			}
 
 			ctx.ui.notify("Consulting senior advisor...", "info");
@@ -319,8 +359,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.hasUI) {
 			ctx.ui.notify(
-				"Senior CLI extension loaded — tools: senior_ask, senior_quant, senior_review, senior_context",
-				"info",
+					"Senior CLI extension loaded — tools: senior_ask, senior_quant, senior_review, senior_context, senior_graham_search",
+					"info",
 			);
 		}
 	});

@@ -69,6 +69,18 @@ context:
   include_git_diff: true
   include_readme: true
   include_modified_files: true
+
+security:
+  sensitive_patterns:
+    - ".env"
+    - ".env.*"
+    - "*.pem"
+    - "*.key"
+    # ... (ver lista completa con senior init)
+
+cost:
+  max_requests_per_day: null   # null = sin límite; un número entero lo activa
+  fallback_economic: true      # si false, no hace fallback a proveedor más caro
 ```
 
 ## Comandos
@@ -80,6 +92,8 @@ Consulta general al consultor senior.
 ```bash
 senior ask "¿esta arquitectura tiene sentido?"
 senior ask "cómo debería estructurar el módulo de backtest" --provider anthropic
+senior ask "diseña el módulo de datos" --project myapp --session design --user jorge
+senior ask "¿patrón repository aquí?" --project-dir /home/user/myapp --graham-context "repository pattern"
 ```
 
 ### `senior quant`
@@ -114,7 +128,30 @@ senior doc "crea un README para el módulo de datos"
 ```bash
 senior context
 senior context --no-diff
+senior context --project-dir /path/to/project --json
 ```
+
+### `senior graham`
+
+Consulta read-only al Knowledge Base canónico de Graham (servidor remoto `.89`) sobre trading, estrategias e hipótesis. No hace llamada al LLM — solo busca documentos `.md` y devuelve metadata + snippets.
+
+```bash
+senior graham "pairs trading" --json
+senior graham "triple ma" --estrategia --json
+senior graham "GGAL" --proyecto --max-results 5 --json
+senior graham "mean reversion" --no-snippet --json
+```
+
+**Opciones:**
+
+| Flag | Descripción |
+|------|-------------|
+| `--estrategia` | Busca solo en estrategias + hipótesis + experimentos |
+| `--proyecto` | Busca solo en resultados + decisiones + logs |
+| `--max-results N` | Máximo de documentos (default 10, máx 50) |
+| `--max-chars N` | Límite de chars por snippet (default 3000) |
+| `--no-snippet` | Solo metadata, sin snippet de contenido |
+| `--json` | Salida JSON machine-readable |
 
 ### `senior init`
 
@@ -319,13 +356,15 @@ Esto muestra exactamente qué archivos, cuántos caracteres y tokens se enviará
 | `senior_quant` | Estrategias de trading, pricing de opciones, análisis cuantitativo BYMA/Merval |
 | `senior_review` | Revisión crítica de un archivo específico antes de mergear |
 | `senior_context` | Auditar contexto antes de consultar (no gasta tokens) |
+| `senior_graham_search` | Buscar antecedentes en el KB de Graham antes de consultar (read-only, sin LLM) |
 
 ### Flujo recomendado para Pi
 
-1. **Auditar contexto primero**: el LLM llama `senior_context` para ver qué se enviará
-2. **Consultar**: el LLM llama `senior_ask` o `senior_quant` con la pregunta
-3. **Multi-turno**: usar `--project` y `--session` para mantener contexto entre consultas
-4. **Revisar archivo**: el LLM llama `senior_review` con la ruta del archivo
+1. **Buscar antecedentes**: el LLM llama `senior_graham_search` para ver si hay investigación previa en el KB de Graham
+2. **Auditar contexto**: el LLM llama `senior_context` con `--project-dir` para ver qué se enviará
+3. **Consultar**: el LLM llama `senior_ask` o `senior_quant` con `--project-dir` y `--graham-context` si hay antecedentes relevantes
+4. **Multi-turno**: usar `--project`, `--session` y `--user` para mantener contexto entre consultas
+5. **Revisar archivo**: el LLM llama `senior_review` con la ruta del archivo y `--project-dir`
 
 ### Reducir contexto
 
@@ -338,11 +377,71 @@ python -m senior.main ask "pregunta teórica" --json
 
 El contexto siempre se construye desde el `cwd` del proyecto. Para consultas puramente teóricas, considerar ejecutar desde un directorio vacío.
 
+## Opciones adicionales
+
+### `--user` (identidad del consultante)
+
+Separa la identidad de quien pregunta del proyecto y la sesión. El historial se namespaced como `{user}/{project}` para que dos usuarios con el mismo `--project` no mezclen conversaciones.
+
+```bash
+senior ask "¿qué patrones usar?" --user jorge --project myapp --session design
+senior ask "¿qué patrones usar?" --user agente_pi --project myapp --session design
+```
+
+### `--project-dir` (raíz del proyecto)
+
+Construye el contexto desde un directorio explícito en lugar del `cwd`. Útil cuando Pi invoca SENIOR desde otro directorio.
+
+```bash
+senior ask "revisa la arquitectura" --project-dir /home/user/myapp --json
+senior context --project-dir /home/user/myapp --json
+```
+
+### `--graham-context` (antecedentes del KB)
+
+Consulta el KB de Graham por tema e incluye los resultados como antecedentes en el prompt, con fuente, fecha y commit.
+
+```bash
+senior ask "¿pairs trading en GGAL?" --graham-context "pairs trading GGAL" --json
+senior quant "critica mi estrategia de mean reversion" --graham-context "mean reversion" --json
+```
+
+## Seguridad y Control de Costos
+
+### Patrones sensibles configurables
+
+Los patrones de archivos sensibles se configuran en `config.yaml` bajo `security.sensitive_patterns`. Los defaults excluyen `.env`, claves, secretos y credenciales. Se pueden agregar patrones propios:
+
+```yaml
+security:
+  sensitive_patterns:
+    - ".env"
+    - "*.key"
+    - "*.pem"
+    - "my_custom_secret.*"
+```
+
+El filtro aplica tanto a la lista de archivos como al git diff.
+
+### Control de costos
+
+```yaml
+cost:
+  max_requests_per_day: 50       # límite diario de consultas
+  fallback_economic: true         # si false, no hace fallback a proveedor más caro
+```
+
+- El contador se reinicia a medianoche
+- Cada petición se registra en `.senior/usage.json` con fecha, comando y proveedor
+- Al alcanzar el límite, SENIOR rechaza la petición con error claro en JSON y consola
+
 ## Notas
 
 - La herramienta no guarda claves API en el código ni en archivos de configuración.
 - `senior context` es la forma de auditar qué se envía antes de gastar tokens.
 - Los archivos grandes se truncan automáticamente según los límites configurados.
-- **Fallback automático:** si el proveedor principal (DeepSeek `deepseek-reasoner`) falla, se intenta automáticamente con OpenAI `gpt-4o`. Usar `--provider` para forzar un proveedor específico (en ese caso no hay fallback).
-- **Modo JSON:** `--json` separa stdout (respuesta) de stderr (progreso). Incluye provider/modelo efectivo y metadata de contexto.
-- **Filtro de seguridad:** `.env`, claves, secretos y credenciales nunca se envían al LLM.
+- **Fallback automático:** si el proveedor principal (DeepSeek `deepseek-reasoner`) falla, se intenta automáticamente con OpenAI `gpt-4o`. Usar `--provider` para forzar un proveedor específico (en ese caso no hay fallback). Si `cost.fallback_economic` es `false`, no hay fallback.
+- **Modo JSON:** `--json` separa stdout (respuesta) de stderr (progreso). Incluye provider/modelo efectivo, metadata de contexto, `user` y `project_dir`.
+- **Filtro de seguridad:** `.env`, claves, secretos y credenciales nunca se envían al LLM. Patrones configurables en `config.yaml`.
+- **Graham KB:** `senior graham` y `--graham-context` consultan read-only vía SSH al KB canónico en `.89`. Cada resultado incluye archivo, commit y fecha.
+- **Control de costos:** `cost.max_requests_per_day` limita consultas diarias con log auditable en `.senior/usage.json`.
