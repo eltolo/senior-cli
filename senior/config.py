@@ -67,6 +67,14 @@ class SecurityConfig:
 
 
 @dataclass
+class CostConfig:
+    """Control de costos y limites de uso."""
+
+    max_requests_per_day: Optional[int] = None
+    fallback_economic: bool = True
+
+
+@dataclass
 class SeniorConfig:
     """Configuracion global de SENIOR CLI."""
 
@@ -77,6 +85,7 @@ class SeniorConfig:
     limits: LimitsConfig = field(default_factory=LimitsConfig)
     context: ContextConfig = field(default_factory=ContextConfig)
     security: SecurityConfig = field(default_factory=SecurityConfig)
+    cost: CostConfig = field(default_factory=CostConfig)
 
     # ------------------------------------------------------------------
     # Metodos de carga
@@ -184,6 +193,15 @@ class SeniorConfig:
                 cfg.security = SecurityConfig(
                     sensitive_patterns=[str(p) for p in patterns]
                 )
+
+        # Cost
+        raw_cost = raw.get("cost", {})
+        if raw_cost:
+            max_req = raw_cost.get("max_requests_per_day")
+            cfg.cost = CostConfig(
+                max_requests_per_day=int(max_req) if max_req else None,
+                fallback_economic=bool(raw_cost.get("fallback_economic", True)),
+            )
 
         return cfg
 

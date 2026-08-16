@@ -21,6 +21,7 @@ from .context_builder import ContextBuilder, BuiltContext, FileEntry
 from .providers import get_provider
 from .history import ChatHistory
 from .graham import query_kb, GrahamResult
+from .usage_tracker import check_limit, record_request
 
 app = typer.Typer(
     name="senior",
@@ -125,19 +126,29 @@ def _call_provider(
     provider: Optional[str] = None,
     history_messages: Optional[list[dict[str, str]]] = None,
     json_mode: bool = False,
+    command_name: str = "ask",
 ) -> ProviderResult:
     """
     Instancia el proveedor y ejecuta la llamada.
     Si falla el proveedor principal y hay fallback configurado, intenta el fallback.
     Retorna ProviderResult con response, provider, model y fallback_used.
     """
+    # Control de costos: verificar limite diario
+    limit_error = check_limit(config)
+    if limit_error:
+        if json_mode:
+            _emit_json_error(command_name, limit_error)
+        console.print(f"[red]Limite de costos:[/red] {limit_error}")
+        raise typer.Exit(1)
+
     pname = provider or config.default_provider
     out = _stderr_console.print if json_mode else console.print
 
     # Construir cadena de proveedores a intentar: [principal] + [fallback]
     chain: list[str] = [pname]
     if not provider and config.fallback_provider and config.fallback_provider != pname:
-        chain.append(config.fallback_provider)
+        if config.cost.fallback_economic:
+            chain.append(config.fallback_provider)
 
     last_error: Optional[Exception] = None
     for idx, current_name in enumerate(chain):
@@ -154,6 +165,8 @@ def _call_provider(
                 user_prompt=user_prompt,
                 history_messages=history_messages,
             )
+            # Registrar uso auditable
+            record_request(command_name, current_name, model)
             return ProviderResult(
                 response=response_text,
                 provider=current_name,
@@ -184,16 +197,23 @@ def _save_history(role: str, content: str) -> None:
 def _resolve_chat_session(
     project: Optional[str],
     session: Optional[str],
+    user: Optional[str] = None,
 ) -> Optional[tuple[ChatHistory, int]]:
     """
     Resuelve proyecto y sesion de chat si se especifican.
+    El user namespaced el proyecto para evitar mezcla entre usuarios.
     Retorna (ChatHistory, session_id) o None si no hay proyecto/sesion.
     """
     if not project:
         return None
     session_name = session or "default"
+    # Namespace por usuario: dos usuarios pueden tener el mismo project sin mezclar
+    if user:
+        project_key = f"{user}/{project}"
+    else:
+        project_key = project
     chat = ChatHistory()
-    _, sess = chat.resolve_session(project, session_name)
+    _, sess = chat.resolve_session(project_key, session_name)
     return chat, sess.id
 
 
@@ -249,6 +269,9 @@ def ask(
     session: Optional[str] = typer.Option(
         None, "--session", help="Sesion de chat dentro del proyecto (default: 'default')."
     ),
+    user: Optional[str] = typer.Option(
+        None, "--user", help="Identidad del consultante (namespace del historial)."
+    ),
     json_output: bool = typer.Option(
         False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
@@ -290,7 +313,7 @@ def ask(
     user_prompt = _format_user_prompt(ctx, question, graham_context=graham_text)
 
     # Resolver sesion de chat si hay proyecto
-    chat_session = _resolve_chat_session(project, session)
+    chat_session = _resolve_chat_session(project, session, user=user)
     history_messages = None
     if chat_session:
         chat, sess_id = chat_session
@@ -300,7 +323,7 @@ def ask(
 
     _progress("Enviando consulta al modelo...", json_output)
     try:
-        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output)
+        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output, command_name="ask")
     except Exception as exc:
         if json_output:
             _emit_json_error("ask", str(exc))
@@ -316,6 +339,7 @@ def ask(
             "fallback_used": result.fallback_used,
             "project": ctx.project_name,
             "project_dir": str(_pdir) if _pdir else None,
+            "user": user,
             "git_branch": ctx.git_branch,
             "context_chars": ctx.total_chars,
             "context_tokens_approx": ctx.total_tokens_approx,
@@ -351,6 +375,9 @@ def quant(
     ),
     session: Optional[str] = typer.Option(
         None, "--session", help="Sesion de chat dentro del proyecto (default: 'default')."
+    ),
+    user: Optional[str] = typer.Option(
+        None, "--user", help="Identidad del consultante (namespace del historial)."
     ),
     json_output: bool = typer.Option(
         False, "--json", help="Salida en formato JSON (machine-readable)."
@@ -393,7 +420,7 @@ def quant(
     user_prompt = _format_user_prompt(ctx, question, graham_context=graham_text)
 
     # Resolver sesion de chat si hay proyecto
-    chat_session = _resolve_chat_session(project, session)
+    chat_session = _resolve_chat_session(project, session, user=user)
     history_messages = None
     if chat_session:
         chat, sess_id = chat_session
@@ -403,7 +430,7 @@ def quant(
 
     _progress("Enviando consulta quant al modelo...", json_output)
     try:
-        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output)
+        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output, command_name="quant")
     except Exception as exc:
         if json_output:
             _emit_json_error("quant", str(exc))
@@ -419,6 +446,7 @@ def quant(
             "fallback_used": result.fallback_used,
             "project": ctx.project_name,
             "project_dir": str(_pdir) if _pdir else None,
+            "user": user,
             "git_branch": ctx.git_branch,
             "context_chars": ctx.total_chars,
             "context_tokens_approx": ctx.total_tokens_approx,
@@ -454,6 +482,9 @@ def review(
     ),
     session: Optional[str] = typer.Option(
         None, "--session", help="Sesion de chat dentro del proyecto (default: 'default')."
+    ),
+    user: Optional[str] = typer.Option(
+        None, "--user", help="Identidad del consultante (namespace del historial)."
     ),
     json_output: bool = typer.Option(
         False, "--json", help="Salida en formato JSON (machine-readable)."
@@ -505,7 +536,7 @@ def review(
     user_prompt = _format_user_prompt(ctx, f"Revisar el archivo: {file_path}", extra_file=file_entry, graham_context=graham_text)
 
     # Resolver sesion de chat si hay proyecto
-    chat_session = _resolve_chat_session(project, session)
+    chat_session = _resolve_chat_session(project, session, user=user)
     history_messages = None
     if chat_session:
         chat, sess_id = chat_session
@@ -515,7 +546,7 @@ def review(
 
     _progress(f"Revisando {file_entry.path} ({file_entry.chars} chars)...", json_output)
     try:
-        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output)
+        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output, command_name="review")
     except Exception as exc:
         if json_output:
             _emit_json_error("review", str(exc), file_path=file_path)
@@ -533,6 +564,7 @@ def review(
             "file_chars": file_entry.chars,
             "project": ctx.project_name,
             "project_dir": str(_pdir) if _pdir else None,
+            "user": user,
             "git_branch": ctx.git_branch,
             "context_chars": ctx.total_chars,
             "context_tokens_approx": ctx.total_tokens_approx,
@@ -569,6 +601,9 @@ def doc(
     session: Optional[str] = typer.Option(
         None, "--session", help="Sesion de chat dentro del proyecto (default: 'default')."
     ),
+    user: Optional[str] = typer.Option(
+        None, "--user", help="Identidad del consultante (namespace del historial)."
+    ),
     json_output: bool = typer.Option(
         False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
@@ -587,7 +622,7 @@ def doc(
     user_prompt = _format_user_prompt(ctx, instruction)
 
     # Resolver sesion de chat si hay proyecto
-    chat_session = _resolve_chat_session(project, session)
+    chat_session = _resolve_chat_session(project, session, user=user)
     history_messages = None
     if chat_session:
         chat, sess_id = chat_session
@@ -597,7 +632,7 @@ def doc(
 
     _progress("Generando documentacion...", json_output)
     try:
-        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output)
+        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output, command_name="doc")
     except Exception as exc:
         if json_output:
             _emit_json_error("doc", str(exc))
@@ -613,6 +648,7 @@ def doc(
             "fallback_used": result.fallback_used,
             "project": ctx.project_name,
             "project_dir": str(_pdir) if _pdir else None,
+            "user": user,
             "git_branch": ctx.git_branch,
             "context_chars": ctx.total_chars,
             "context_tokens_approx": ctx.total_tokens_approx,
@@ -871,6 +907,10 @@ def init() -> None:
                 ".pypirc",
                 ".netrc",
             ],
+        },
+        "cost": {
+            "max_requests_per_day": None,
+            "fallback_economic": True,
         },
     }
 
