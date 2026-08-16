@@ -37,6 +37,35 @@ class ContextConfig:
     include_modified_files: bool = True
 
 
+DEFAULT_SENSITIVE_PATTERNS: List[str] = [
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "secrets.*",
+    "*secret*",
+    "*credential*",
+    "id_rsa",
+    "id_ed25519",
+    "*.keystore",
+    "*.jks",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+]
+
+
+@dataclass
+class SecurityConfig:
+    """Patrones de archivos sensibles a excluir del contexto."""
+
+    sensitive_patterns: List[str] = field(
+        default_factory=lambda: list(DEFAULT_SENSITIVE_PATTERNS)
+    )
+
+
 @dataclass
 class SeniorConfig:
     """Configuracion global de SENIOR CLI."""
@@ -47,6 +76,7 @@ class SeniorConfig:
     providers: Dict[str, ProviderConfig] = field(default_factory=dict)
     limits: LimitsConfig = field(default_factory=LimitsConfig)
     context: ContextConfig = field(default_factory=ContextConfig)
+    security: SecurityConfig = field(default_factory=SecurityConfig)
 
     # ------------------------------------------------------------------
     # Metodos de carga
@@ -145,6 +175,15 @@ class SeniorConfig:
                     raw_ctx.get("include_modified_files", cfg.context.include_modified_files)
                 ),
             )
+
+        # Security
+        raw_sec = raw.get("security", {})
+        if raw_sec:
+            patterns = raw_sec.get("sensitive_patterns")
+            if patterns and isinstance(patterns, list):
+                cfg.security = SecurityConfig(
+                    sensitive_patterns=[str(p) for p in patterns]
+                )
 
         return cfg
 

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .config import SeniorConfig
+from .config import SeniorConfig, DEFAULT_SENSITIVE_PATTERNS
 
 
 # Orden de prioridad para archivos de contexto (spec)
@@ -26,25 +26,8 @@ PRIORITY_GLOBS: List[str] = [
     "labs/*.md",
 ]
 
-# Archivos y patrones excluidos por seguridad (nunca se envian al LLM)
-SENSITIVE_PATTERNS: List[str] = [
-    ".env",
-    ".env.*",
-    "*.pem",
-    "*.key",
-    "*.p12",
-    "*.pfx",
-    "secrets.*",
-    "*secret*",
-    "*credential*",
-    "id_rsa",
-    "id_ed25519",
-    "*.keystore",
-    "*.jks",
-    ".npmrc",
-    ".pypirc",
-    ".netrc",
-]
+# Archivos y patrones excluidos por seguridad (fallback si no hay config)
+SENSITIVE_PATTERNS: List[str] = list(DEFAULT_SENSITIVE_PATTERNS)
 
 
 @dataclass
@@ -176,7 +159,27 @@ class ContextBuilder:
             diff = self._git_run(["diff"])
         if not diff:
             diff = self._git_run(["diff", "--cached"])
-        return diff.strip()
+        return self._filter_diff_sensitive(diff.strip())
+
+    def _filter_diff_sensitive(self, diff: str) -> str:
+        """Filtra secciones del diff que corresponden a archivos sensibles."""
+        if not diff:
+            return ""
+        import re
+        sections = re.split(r'(?=^diff --git )', diff, flags=re.MULTILINE)
+        filtered: list[str] = []
+        for section in sections:
+            section = section.strip()
+            if not section:
+                continue
+            # Extraer el path del archivo del diff
+            match = re.match(r'^diff --git a/(.+?) b/(.+)$', section, re.MULTILINE)
+            if match:
+                filepath = match.group(2)
+                if self._is_sensitive(filepath):
+                    continue
+            filtered.append(section)
+        return "\n".join(filtered)
 
     def _git_modified_files(self) -> List[str]:
         out = self._git_run(["status", "--porcelain", "--untracked-files=no"])
@@ -239,8 +242,9 @@ class ContextBuilder:
     def _is_sensitive(self, rel_path: str) -> bool:
         """Verifica si un archivo coincide con patrones sensibles."""
         import fnmatch
+        patterns = self.config.security.sensitive_patterns
         name = Path(rel_path).name.lower()
-        for pattern in SENSITIVE_PATTERNS:
+        for pattern in patterns:
             if fnmatch.fnmatch(name, pattern.lower()) or fnmatch.fnmatch(rel_path.lower(), pattern.lower()):
                 return True
         return False

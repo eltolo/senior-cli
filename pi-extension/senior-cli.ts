@@ -17,7 +17,7 @@
  * Placement: ~/.pi/agent/extensions/senior-cli.ts
  */
 
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { Type } from "@earendil-works/pi-ai";
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -40,11 +40,16 @@ interface SeniorResult {
 }
 
 function runSenior(args: string[], cwd: string): SeniorResult {
-	const cmdArgs = ["-m", "senior.main", ...args, "--json"];
-	const fullCmd = `python ${cmdArgs.map((a) => `"${a.replace(/"/g, '\\"')}"`).join(" ")}`;
+		const cliArgs = [...args, "--json"];
+		// Prefer the installed console script so Pi works outside this repository.
+		// SENIOR_CLI_COMMAND can point to a venv executable when needed.
+		const command = process.env.SENIOR_CLI_COMMAND || "senior";
+		const commandArgs = command === "senior"
+			? cliArgs
+			: ["-m", "senior.main", ...cliArgs];
 
 	try {
-		const stdout = execSync(fullCmd, {
+		const stdout = execFileSync(command, commandArgs, {
 			timeout: TIMEOUT_MS,
 			cwd,
 			encoding: "utf-8",

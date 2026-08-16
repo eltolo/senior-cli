@@ -55,9 +55,9 @@ def _load_prompt(name: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _build_context(config: SeniorConfig) -> BuiltContext:
-    """Construye contexto usando config y directorio actual."""
-    builder = ContextBuilder(config)
+def _build_context(config: SeniorConfig, project_dir: Optional[Path] = None) -> BuiltContext:
+    """Construye contexto usando config y directorio actual o project_dir."""
+    builder = ContextBuilder(config, project_dir=project_dir)
     return builder.build()
 
 
@@ -255,13 +255,17 @@ def ask(
     graham_context: Optional[str] = typer.Option(
         None, "--graham-context", help="Consultar KB de Graham por tema e incluir antecedentes en el prompt."
     ),
+    project_dir: Optional[str] = typer.Option(
+        None, "--project-dir", help="Directorio raiz del proyecto para construir contexto."
+    ),
     save: bool = typer.Option(
         True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
     ),
 ) -> None:
     """Consulta general al consultor senior."""
     config = SeniorConfig.load()
-    ctx = _build_context(config)
+    _pdir = Path(project_dir) if project_dir else None
+    ctx = _build_context(config, project_dir=_pdir)
     system_prompt = _load_prompt("ask")
 
     # Consultar KB de Graham si se solicita
@@ -311,6 +315,7 @@ def ask(
             "model": result.model,
             "fallback_used": result.fallback_used,
             "project": ctx.project_name,
+            "project_dir": str(_pdir) if _pdir else None,
             "git_branch": ctx.git_branch,
             "context_chars": ctx.total_chars,
             "context_tokens_approx": ctx.total_tokens_approx,
@@ -353,13 +358,17 @@ def quant(
     graham_context: Optional[str] = typer.Option(
         None, "--graham-context", help="Consultar KB de Graham por tema e incluir antecedentes en el prompt."
     ),
+    project_dir: Optional[str] = typer.Option(
+        None, "--project-dir", help="Directorio raiz del proyecto para construir contexto."
+    ),
     save: bool = typer.Option(
         True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
     ),
 ) -> None:
     """Consulta especializada en trading cuantitativo (BYMA / Merval)."""
     config = SeniorConfig.load()
-    ctx = _build_context(config)
+    _pdir = Path(project_dir) if project_dir else None
+    ctx = _build_context(config, project_dir=_pdir)
     system_prompt = _load_prompt("quant")
 
     # Consultar KB de Graham si se solicita
@@ -409,6 +418,7 @@ def quant(
             "model": result.model,
             "fallback_used": result.fallback_used,
             "project": ctx.project_name,
+            "project_dir": str(_pdir) if _pdir else None,
             "git_branch": ctx.git_branch,
             "context_chars": ctx.total_chars,
             "context_tokens_approx": ctx.total_tokens_approx,
@@ -451,13 +461,17 @@ def review(
     graham_context: Optional[str] = typer.Option(
         None, "--graham-context", help="Consultar KB de Graham por tema e incluir antecedentes en el prompt."
     ),
+    project_dir: Optional[str] = typer.Option(
+        None, "--project-dir", help="Directorio raiz del proyecto para construir contexto."
+    ),
     save: bool = typer.Option(
         True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
     ),
 ) -> None:
     """Revision critica de un archivo especifico."""
     config = SeniorConfig.load()
-    builder = ContextBuilder(config)
+    _pdir = Path(project_dir) if project_dir else None
+    builder = ContextBuilder(config, project_dir=_pdir)
 
     try:
         ctx, file_entry = builder.build_for_review(file_path)
@@ -518,6 +532,7 @@ def review(
             "file_path": file_entry.path,
             "file_chars": file_entry.chars,
             "project": ctx.project_name,
+            "project_dir": str(_pdir) if _pdir else None,
             "git_branch": ctx.git_branch,
             "context_chars": ctx.total_chars,
             "context_tokens_approx": ctx.total_tokens_approx,
@@ -557,13 +572,17 @@ def doc(
     json_output: bool = typer.Option(
         False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
+    project_dir: Optional[str] = typer.Option(
+        None, "--project-dir", help="Directorio raiz del proyecto para construir contexto."
+    ),
     save: bool = typer.Option(
         True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
     ),
 ) -> None:
     """Generacion o mejora de documentacion en Markdown."""
     config = SeniorConfig.load()
-    ctx = _build_context(config)
+    _pdir = Path(project_dir) if project_dir else None
+    ctx = _build_context(config, project_dir=_pdir)
     system_prompt = _load_prompt("doc")
     user_prompt = _format_user_prompt(ctx, instruction)
 
@@ -593,6 +612,7 @@ def doc(
             "model": result.model,
             "fallback_used": result.fallback_used,
             "project": ctx.project_name,
+            "project_dir": str(_pdir) if _pdir else None,
             "git_branch": ctx.git_branch,
             "context_chars": ctx.total_chars,
             "context_tokens_approx": ctx.total_tokens_approx,
@@ -622,19 +642,24 @@ def context(
     json_output: bool = typer.Option(
         False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
+    project_dir: Optional[str] = typer.Option(
+        None, "--project-dir", help="Directorio raiz del proyecto para construir contexto."
+    ),
 ) -> None:
     """
     Muestra el contexto que se enviaria al modelo.
     No realiza ninguna llamada a la API.
     """
     config = SeniorConfig.load()
-    ctx = _build_context(config)
+    _pdir = Path(project_dir) if project_dir else None
+    ctx = _build_context(config, project_dir=_pdir)
 
     if json_output:
         _emit_json({
             "command": "context",
             "success": True,
             "project": ctx.project_name,
+            "project_dir": str(_pdir) if _pdir else None,
             "git_branch": ctx.git_branch,
             "stack_hints": ctx.stack_hints,
             "total_chars": ctx.total_chars,
@@ -826,6 +851,26 @@ def init() -> None:
             "include_git_diff": True,
             "include_readme": True,
             "include_modified_files": True,
+        },
+        "security": {
+            "sensitive_patterns": [
+                ".env",
+                ".env.*",
+                "*.pem",
+                "*.key",
+                "*.p12",
+                "*.pfx",
+                "secrets.*",
+                "*secret*",
+                "*credential*",
+                "id_rsa",
+                "id_ed25519",
+                "*.keystore",
+                "*.jks",
+                ".npmrc",
+                ".pypirc",
+                ".netrc",
+            ],
         },
     }
 

@@ -4,14 +4,19 @@ This directory contains a TypeScript extension for [Pi](https://pi.dev) that int
 
 ## Installation
 
-Copy `senior-cli.ts` to your Pi extensions directory:
+Install the CLI, then copy `senior-cli.ts` to your Pi extensions directory:
 
 ```bash
 # Windows
 copy senior-cli.ts %USERPROFILE%\.pi\agent\extensions\senior-cli.ts
 
 # Linux/macOS
+python -m pip install -e .
+mkdir -p ~/.pi/agent/extensions
 cp senior-cli.ts ~/.pi/agent/extensions/senior-cli.ts
+
+# If Pi uses a different PATH, point the extension at the executable:
+# export SENIOR_CLI_COMMAND="$PWD/.venv/bin/python"  # module mode
 ```
 
 Pi uses `jiti` to load TypeScript extensions without compilation. No build step required.
@@ -24,6 +29,7 @@ Pi uses `jiti` to load TypeScript extensions without compilation. No build step 
 | `senior_quant` | Quantitative trading consultation (BYMA/Merval) |
 | `senior_review` | Critical review of a specific file |
 | `senior_context` | Audit context without calling any API |
+| `senior_graham_search` | Read-only search in the Graham knowledge base |
 
 ## Command
 
@@ -33,12 +39,13 @@ Subcommands:
 - `/senior quant <trading question>`
 - `/senior review <file path>`
 - `/senior context`
+- `/senior graham <topic>`
 
 ## Requirements
 
 - `senior-cli` installed: `pip install -e .`
 - Environment variables: `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`
-- Python accessible as `python` in PATH
+- The `senior` executable accessible in Pi's PATH (or set `SENIOR_CLI_COMMAND`)
 
 ## How It Works
 
