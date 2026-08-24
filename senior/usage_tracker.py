@@ -11,7 +11,7 @@ from .config import SeniorConfig
 
 
 def _usage_path() -> Path:
-    return Path.cwd() / ".senior" / "usage.json"
+    return Path.home() / ".senior" / "usage.json"
 
 
 def _load_usage() -> dict[str, Any]:

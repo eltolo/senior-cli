@@ -72,6 +72,7 @@ class CostConfig:
 
     max_requests_per_day: Optional[int] = None
     fallback_economic: bool = True
+    timeout_seconds: int = 120
 
 
 @dataclass
@@ -201,6 +202,7 @@ class SeniorConfig:
             cfg.cost = CostConfig(
                 max_requests_per_day=int(max_req) if max_req else None,
                 fallback_economic=bool(raw_cost.get("fallback_economic", True)),
+                timeout_seconds=int(raw_cost.get("timeout_seconds", 120)),
             )
 
         return cfg

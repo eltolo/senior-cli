@@ -249,13 +249,50 @@ class ContextBuilder:
                 return True
         return False
 
+    def _load_gitignore(self) -> List[str]:
+        """Carga patrones del .gitignore del proyecto si existe."""
+        gi_path = self.project_dir / ".gitignore"
+        if not gi_path.exists():
+            return []
+        try:
+            lines = gi_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+        patterns: List[str] = []
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            patterns.append(line)
+        return patterns
+
+    def _is_gitignored(self, rel_path: str, patterns: List[str]) -> bool:
+        """Verifica si un path coincide con patrones de .gitignore."""
+        if not patterns:
+            return False
+        import fnmatch
+        name = Path(rel_path).name.lower()
+        rel = rel_path.lower().replace("\\", "/")
+        for pattern in patterns:
+            p = pattern.lower().replace("\\", "/")
+            if fnmatch.fnmatch(name, p) or fnmatch.fnmatch(rel, p):
+                return True
+            # Match directorios: pattern sin slash que coincide como prefix
+            if not p.endswith("/") and "/" not in p:
+                parts = rel.split("/")
+                for part in parts:
+                    if fnmatch.fnmatch(part, p):
+                        return True
+        return False
+
     def _collect_files(self) -> List[FileEntry]:
         """Recolecta archivos prioritarios y modificados segun config.
-        Filtra archivos sensibles (.env, keys, secrets) por seguridad."""
+        Filtra archivos sensibles (.env, keys, secrets) y respeta .gitignore."""
         collected: List[FileEntry] = []
         seen: set[str] = set()
 
         max_per = self.config.limits.max_chars_per_file
+        gitignore_patterns = self._load_gitignore()
 
         # 1) Archivos prioritarios por nombre
         for fname in PRIORITY_FILES:
@@ -263,6 +300,8 @@ class ContextBuilder:
             if candidate.exists() and candidate.is_file():
                 rel = str(candidate.relative_to(self.project_dir))
                 if self._is_sensitive(rel):
+                    continue
+                if self._is_gitignored(rel, gitignore_patterns):
                     continue
                 if rel not in seen:
                     entry = self._read_file_entry(candidate, rel, max_per)
@@ -277,6 +316,8 @@ class ContextBuilder:
                 if p.is_file() and p.suffix == ".md":
                     rel = str(p.relative_to(self.project_dir))
                     if self._is_sensitive(rel):
+                        continue
+                    if self._is_gitignored(rel, gitignore_patterns):
                         continue
                     if rel not in seen:
                         entry = self._read_file_entry(p, rel, max_per)

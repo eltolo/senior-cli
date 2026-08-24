@@ -160,11 +160,19 @@ def _call_provider(
             instance = provider_cls(api_key=api_key, model=model)
             if is_fallback:
                 out(f"[yellow]Proveedor '{chain[0]}' fallo. Usando fallback '{current_name}'...[/yellow]")
-            response_text = instance.chat(
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                history_messages=history_messages,
-            )
+            timeout = config.cost.timeout_seconds
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    instance.chat,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    history_messages=history_messages,
+                )
+                try:
+                    response_text = future.result(timeout=timeout)
+                except concurrent.futures.TimeoutError:
+                    raise TimeoutError(f"Provider '{current_name}' excedio timeout de {timeout}s")
             # Registrar uso auditable
             record_request(command_name, current_name, model)
             return ProviderResult(
@@ -185,8 +193,8 @@ def _call_provider(
 
 
 def _save_history(role: str, content: str) -> None:
-    """Guarda la respuesta en .senior/history/ (archivo markdown)."""
-    history_dir = Path.cwd() / ".senior" / "history"
+    """Guarda la respuesta en ~/.senior/history/ (archivo markdown)."""
+    history_dir = Path.home() / ".senior" / "history"
     history_dir.mkdir(parents=True, exist_ok=True)
     ts = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = f"{ts}_{role}.md"
@@ -253,6 +261,118 @@ def _progress(msg: str, json_mode: bool = False) -> None:
 
 
 # ------------------------------------------------------------------
+# Helper comun para ask, quant, review, doc
+# ------------------------------------------------------------------
+
+
+def _run_consultation(
+    command_name: str,
+    prompt_name: str,
+    question: str,
+    provider: Optional[str] = None,
+    project: Optional[str] = None,
+    session: Optional[str] = None,
+    user: Optional[str] = None,
+    json_output: bool = False,
+    graham_context: Optional[str] = None,
+    project_dir: Optional[str] = None,
+    save: bool = True,
+    extra_file: Optional[FileEntry] = None,
+    graham_estrategia: bool = False,
+    progress_msg: str = "Enviando consulta al modelo...",
+    extra_json_fields: Optional[dict] = None,
+) -> None:
+    """Flujo comun para ask, quant, review y doc."""
+    config = SeniorConfig.load()
+    _pdir = Path(project_dir) if project_dir else None
+
+    # Construir contexto (review usa build_for_review externamente)
+    if extra_file:
+        ctx = _build_context(config, project_dir=_pdir)
+    else:
+        ctx = _build_context(config, project_dir=_pdir)
+
+    system_prompt = _load_prompt(prompt_name)
+
+    # Consultar KB de Graham si se solicita
+    graham_text: Optional[str] = None
+    graham_meta: Optional[dict] = None
+    if graham_context:
+        _progress(f"Consultando KB de Graham: '{graham_context}'...", json_output)
+        gresult = query_kb(graham_context, estrategia=graham_estrategia)
+        graham_text = gresult.format_for_prompt()
+        graham_meta = {
+            "graham_query": gresult.query,
+            "graham_hits": gresult.total_hits,
+            "graham_truncado": gresult.truncado,
+            "graham_version": gresult.version,
+            "graham_error": gresult.error,
+        }
+        if gresult.success:
+            _progress(f"KB de Graham: {gresult.total_hits} hits", json_output)
+        else:
+            _progress(f"KB de Graham error: {gresult.error}", json_output)
+
+    user_prompt = _format_user_prompt(ctx, question, extra_file=extra_file, graham_context=graham_text)
+
+    # Resolver sesion de chat si hay proyecto
+    chat_session = _resolve_chat_session(project, session, user=user)
+    history_messages = None
+    if chat_session:
+        chat, sess_id = chat_session
+        history_messages = chat.build_history_messages(sess_id)
+        if history_messages:
+            _progress(f"Historial cargado: {len(history_messages)} mensajes previos", json_output)
+
+    _progress(progress_msg, json_output)
+    try:
+        result = _call_provider(
+            config, system_prompt, user_prompt, provider,
+            history_messages, json_mode=json_output, command_name=command_name,
+        )
+    except Exception as exc:
+        if json_output:
+            _emit_json_error(command_name, str(exc))
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(1)
+
+    if json_output:
+        payload = {
+            "command": command_name,
+            "success": True,
+            "provider": result.provider,
+            "model": result.model,
+            "fallback_used": result.fallback_used,
+            "project": ctx.project_name,
+            "project_dir": str(_pdir) if _pdir else None,
+            "user": user,
+            "git_branch": ctx.git_branch,
+            "context_chars": ctx.total_chars,
+            "context_tokens_approx": ctx.total_tokens_approx,
+            "history_messages": len(history_messages) if history_messages else 0,
+            "response": result.response,
+            "timestamp": _dt.datetime.now().isoformat(),
+        }
+        if extra_json_fields:
+            payload.update(extra_json_fields)
+        if graham_meta:
+            payload.update(graham_meta)
+        _emit_json(payload)
+    else:
+        _print_response(result.response)
+
+    # Guardar en chat history si hay proyecto
+    if chat_session:
+        chat, sess_id = chat_session
+        chat.save_turn(sess_id, user_prompt, result.response)
+        _progress(f"Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'", json_output)
+
+    if save:
+        _save_history(command_name, result.response)
+        _progress("Respuesta guardada en ~/.senior/history/", json_output)
+
+
+# ------------------------------------------------------------------
 # Comandos
 # ------------------------------------------------------------------
 
@@ -282,86 +402,16 @@ def ask(
         None, "--project-dir", help="Directorio raiz del proyecto para construir contexto."
     ),
     save: bool = typer.Option(
-        True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
+        True, "--save/--no-save", help="Guardar respuesta en ~/.senior/history/."
     ),
 ) -> None:
     """Consulta general al consultor senior."""
-    config = SeniorConfig.load()
-    _pdir = Path(project_dir) if project_dir else None
-    ctx = _build_context(config, project_dir=_pdir)
-    system_prompt = _load_prompt("ask")
-
-    # Consultar KB de Graham si se solicita
-    graham_text: Optional[str] = None
-    graham_meta: Optional[dict] = None
-    if graham_context:
-        _progress(f"Consultando KB de Graham: '{graham_context}'...", json_output)
-        gresult = query_kb(graham_context)
-        graham_text = gresult.format_for_prompt()
-        graham_meta = {
-            "graham_query": gresult.query,
-            "graham_hits": gresult.total_hits,
-            "graham_truncado": gresult.truncado,
-            "graham_version": gresult.version,
-            "graham_error": gresult.error,
-        }
-        if gresult.success:
-            _progress(f"KB de Graham: {gresult.total_hits} hits", json_output)
-        else:
-            _progress(f"KB de Graham error: {gresult.error}", json_output)
-
-    user_prompt = _format_user_prompt(ctx, question, graham_context=graham_text)
-
-    # Resolver sesion de chat si hay proyecto
-    chat_session = _resolve_chat_session(project, session, user=user)
-    history_messages = None
-    if chat_session:
-        chat, sess_id = chat_session
-        history_messages = chat.build_history_messages(sess_id)
-        if history_messages:
-            _progress(f"Historial cargado: {len(history_messages)} mensajes previos", json_output)
-
-    _progress("Enviando consulta al modelo...", json_output)
-    try:
-        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output, command_name="ask")
-    except Exception as exc:
-        if json_output:
-            _emit_json_error("ask", str(exc))
-        console.print(f"[red]Error:[/red] {exc}")
-        raise typer.Exit(1)
-
-    if json_output:
-        payload = {
-            "command": "ask",
-            "success": True,
-            "provider": result.provider,
-            "model": result.model,
-            "fallback_used": result.fallback_used,
-            "project": ctx.project_name,
-            "project_dir": str(_pdir) if _pdir else None,
-            "user": user,
-            "git_branch": ctx.git_branch,
-            "context_chars": ctx.total_chars,
-            "context_tokens_approx": ctx.total_tokens_approx,
-            "history_messages": len(history_messages) if history_messages else 0,
-            "response": result.response,
-            "timestamp": _dt.datetime.now().isoformat(),
-        }
-        if graham_meta:
-            payload.update(graham_meta)
-        _emit_json(payload)
-    else:
-        _print_response(result.response)
-
-    # Guardar en chat history si hay proyecto
-    if chat_session:
-        chat, sess_id = chat_session
-        chat.save_turn(sess_id, user_prompt, result.response)
-        _progress(f"Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'", json_output)
-
-    if save:
-        _save_history("ask", result.response)
-        _progress("Respuesta guardada en .senior/history/", json_output)
+    _run_consultation(
+        command_name="ask", prompt_name="ask", question=question,
+        provider=provider, project=project, session=session, user=user,
+        json_output=json_output, graham_context=graham_context,
+        project_dir=project_dir, save=save,
+    )
 
 
 @app.command()
@@ -389,86 +439,18 @@ def quant(
         None, "--project-dir", help="Directorio raiz del proyecto para construir contexto."
     ),
     save: bool = typer.Option(
-        True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
+        True, "--save/--no-save", help="Guardar respuesta en ~/.senior/history/."
     ),
 ) -> None:
     """Consulta especializada en trading cuantitativo (BYMA / Merval)."""
-    config = SeniorConfig.load()
-    _pdir = Path(project_dir) if project_dir else None
-    ctx = _build_context(config, project_dir=_pdir)
-    system_prompt = _load_prompt("quant")
-
-    # Consultar KB de Graham si se solicita
-    graham_text: Optional[str] = None
-    graham_meta: Optional[dict] = None
-    if graham_context:
-        _progress(f"Consultando KB de Graham: '{graham_context}'...", json_output)
-        gresult = query_kb(graham_context, estrategia=True)
-        graham_text = gresult.format_for_prompt()
-        graham_meta = {
-            "graham_query": gresult.query,
-            "graham_hits": gresult.total_hits,
-            "graham_truncado": gresult.truncado,
-            "graham_version": gresult.version,
-            "graham_error": gresult.error,
-        }
-        if gresult.success:
-            _progress(f"KB de Graham: {gresult.total_hits} hits", json_output)
-        else:
-            _progress(f"KB de Graham error: {gresult.error}", json_output)
-
-    user_prompt = _format_user_prompt(ctx, question, graham_context=graham_text)
-
-    # Resolver sesion de chat si hay proyecto
-    chat_session = _resolve_chat_session(project, session, user=user)
-    history_messages = None
-    if chat_session:
-        chat, sess_id = chat_session
-        history_messages = chat.build_history_messages(sess_id)
-        if history_messages:
-            _progress(f"Historial cargado: {len(history_messages)} mensajes previos", json_output)
-
-    _progress("Enviando consulta quant al modelo...", json_output)
-    try:
-        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output, command_name="quant")
-    except Exception as exc:
-        if json_output:
-            _emit_json_error("quant", str(exc))
-        console.print(f"[red]Error:[/red] {exc}")
-        raise typer.Exit(1)
-
-    if json_output:
-        payload = {
-            "command": "quant",
-            "success": True,
-            "provider": result.provider,
-            "model": result.model,
-            "fallback_used": result.fallback_used,
-            "project": ctx.project_name,
-            "project_dir": str(_pdir) if _pdir else None,
-            "user": user,
-            "git_branch": ctx.git_branch,
-            "context_chars": ctx.total_chars,
-            "context_tokens_approx": ctx.total_tokens_approx,
-            "history_messages": len(history_messages) if history_messages else 0,
-            "response": result.response,
-            "timestamp": _dt.datetime.now().isoformat(),
-        }
-        if graham_meta:
-            payload.update(graham_meta)
-        _emit_json(payload)
-    else:
-        _print_response(result.response)
-
-    # Guardar en chat history si hay proyecto
-    if chat_session:
-        chat, sess_id = chat_session
-        chat.save_turn(sess_id, user_prompt, result.response)
-        _progress(f"Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'", json_output)
-
-    if save:
-        _save_history("quant", result.response)
-        _progress("Respuesta guardada en .senior/history/", json_output)
+    _run_consultation(
+        command_name="quant", prompt_name="quant", question=question,
+        provider=provider, project=project, session=session, user=user,
+        json_output=json_output, graham_context=graham_context,
+        project_dir=project_dir, save=save,
+        graham_estrategia=True,
+        progress_msg="Enviando consulta quant al modelo...",
+    )
 
 
 @app.command()
@@ -496,7 +478,7 @@ def review(
         None, "--project-dir", help="Directorio raiz del proyecto para construir contexto."
     ),
     save: bool = typer.Option(
-        True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
+        True, "--save/--no-save", help="Guardar respuesta en ~/.senior/history/."
     ),
 ) -> None:
     """Revision critica de un archivo especifico."""
@@ -512,81 +494,16 @@ def review(
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(1)
 
-    system_prompt = _load_prompt("review")
-
-    # Consultar KB de Graham si se solicita
-    graham_text: Optional[str] = None
-    graham_meta: Optional[dict] = None
-    if graham_context:
-        _progress(f"Consultando KB de Graham: '{graham_context}'...", json_output)
-        gresult = query_kb(graham_context)
-        graham_text = gresult.format_for_prompt()
-        graham_meta = {
-            "graham_query": gresult.query,
-            "graham_hits": gresult.total_hits,
-            "graham_truncado": gresult.truncado,
-            "graham_version": gresult.version,
-            "graham_error": gresult.error,
-        }
-        if gresult.success:
-            _progress(f"KB de Graham: {gresult.total_hits} hits", json_output)
-        else:
-            _progress(f"KB de Graham error: {gresult.error}", json_output)
-
-    user_prompt = _format_user_prompt(ctx, f"Revisar el archivo: {file_path}", extra_file=file_entry, graham_context=graham_text)
-
-    # Resolver sesion de chat si hay proyecto
-    chat_session = _resolve_chat_session(project, session, user=user)
-    history_messages = None
-    if chat_session:
-        chat, sess_id = chat_session
-        history_messages = chat.build_history_messages(sess_id)
-        if history_messages:
-            _progress(f"Historial cargado: {len(history_messages)} mensajes previos", json_output)
-
-    _progress(f"Revisando {file_entry.path} ({file_entry.chars} chars)...", json_output)
-    try:
-        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output, command_name="review")
-    except Exception as exc:
-        if json_output:
-            _emit_json_error("review", str(exc), file_path=file_path)
-        console.print(f"[red]Error:[/red] {exc}")
-        raise typer.Exit(1)
-
-    if json_output:
-        payload = {
-            "command": "review",
-            "success": True,
-            "provider": result.provider,
-            "model": result.model,
-            "fallback_used": result.fallback_used,
-            "file_path": file_entry.path,
-            "file_chars": file_entry.chars,
-            "project": ctx.project_name,
-            "project_dir": str(_pdir) if _pdir else None,
-            "user": user,
-            "git_branch": ctx.git_branch,
-            "context_chars": ctx.total_chars,
-            "context_tokens_approx": ctx.total_tokens_approx,
-            "history_messages": len(history_messages) if history_messages else 0,
-            "response": result.response,
-            "timestamp": _dt.datetime.now().isoformat(),
-        }
-        if graham_meta:
-            payload.update(graham_meta)
-        _emit_json(payload)
-    else:
-        _print_response(result.response)
-
-    # Guardar en chat history si hay proyecto
-    if chat_session:
-        chat, sess_id = chat_session
-        chat.save_turn(sess_id, user_prompt, result.response)
-        _progress(f"Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'", json_output)
-
-    if save:
-        _save_history("review", result.response)
-        _progress("Respuesta guardada en .senior/history/", json_output)
+    _run_consultation(
+        command_name="review", prompt_name="review",
+        question=f"Revisar el archivo: {file_path}",
+        provider=provider, project=project, session=session, user=user,
+        json_output=json_output, graham_context=graham_context,
+        project_dir=project_dir, save=save,
+        extra_file=file_entry,
+        progress_msg=f"Revisando {file_entry.path} ({file_entry.chars} chars)...",
+        extra_json_fields={"file_path": file_entry.path, "file_chars": file_entry.chars},
+    )
 
 
 @app.command()
@@ -607,67 +524,24 @@ def doc(
     json_output: bool = typer.Option(
         False, "--json", help="Salida en formato JSON (machine-readable)."
     ),
+    graham_context: Optional[str] = typer.Option(
+        None, "--graham-context", help="Consultar KB de Graham por tema e incluir antecedentes en el prompt."
+    ),
     project_dir: Optional[str] = typer.Option(
         None, "--project-dir", help="Directorio raiz del proyecto para construir contexto."
     ),
     save: bool = typer.Option(
-        True, "--save/--no-save", help="Guardar respuesta en .senior/history/."
+        True, "--save/--no-save", help="Guardar respuesta en ~/.senior/history/."
     ),
 ) -> None:
     """Generacion o mejora de documentacion en Markdown."""
-    config = SeniorConfig.load()
-    _pdir = Path(project_dir) if project_dir else None
-    ctx = _build_context(config, project_dir=_pdir)
-    system_prompt = _load_prompt("doc")
-    user_prompt = _format_user_prompt(ctx, instruction)
-
-    # Resolver sesion de chat si hay proyecto
-    chat_session = _resolve_chat_session(project, session, user=user)
-    history_messages = None
-    if chat_session:
-        chat, sess_id = chat_session
-        history_messages = chat.build_history_messages(sess_id)
-        if history_messages:
-            _progress(f"Historial cargado: {len(history_messages)} mensajes previos", json_output)
-
-    _progress("Generando documentacion...", json_output)
-    try:
-        result = _call_provider(config, system_prompt, user_prompt, provider, history_messages, json_mode=json_output, command_name="doc")
-    except Exception as exc:
-        if json_output:
-            _emit_json_error("doc", str(exc))
-        console.print(f"[red]Error:[/red] {exc}")
-        raise typer.Exit(1)
-
-    if json_output:
-        _emit_json({
-            "command": "doc",
-            "success": True,
-            "provider": result.provider,
-            "model": result.model,
-            "fallback_used": result.fallback_used,
-            "project": ctx.project_name,
-            "project_dir": str(_pdir) if _pdir else None,
-            "user": user,
-            "git_branch": ctx.git_branch,
-            "context_chars": ctx.total_chars,
-            "context_tokens_approx": ctx.total_tokens_approx,
-            "history_messages": len(history_messages) if history_messages else 0,
-            "response": result.response,
-            "timestamp": _dt.datetime.now().isoformat(),
-        })
-    else:
-        _print_response(result.response)
-
-    # Guardar en chat history si hay proyecto
-    if chat_session:
-        chat, sess_id = chat_session
-        chat.save_turn(sess_id, user_prompt, result.response)
-        _progress(f"Turno guardado en proyecto '{project}' / sesion '{session or 'default'}'", json_output)
-
-    if save:
-        _save_history("doc", result.response)
-        _progress("Respuesta guardada en .senior/history/", json_output)
+    _run_consultation(
+        command_name="doc", prompt_name="doc", question=instruction,
+        provider=provider, project=project, session=session, user=user,
+        json_output=json_output, graham_context=graham_context,
+        project_dir=project_dir, save=save,
+        progress_msg="Generando documentacion...",
+    )
 
 
 @app.command()
@@ -680,6 +554,9 @@ def context(
     ),
     project_dir: Optional[str] = typer.Option(
         None, "--project-dir", help="Directorio raiz del proyecto para construir contexto."
+    ),
+    user: Optional[str] = typer.Option(
+        None, "--user", help="Identidad del consultante (incluido en JSON output)."
     ),
 ) -> None:
     """
@@ -696,6 +573,7 @@ def context(
             "success": True,
             "project": ctx.project_name,
             "project_dir": str(_pdir) if _pdir else None,
+            "user": user,
             "git_branch": ctx.git_branch,
             "stack_hints": ctx.stack_hints,
             "total_chars": ctx.total_chars,
@@ -911,6 +789,7 @@ def init() -> None:
         "cost": {
             "max_requests_per_day": None,
             "fallback_economic": True,
+            "timeout_seconds": 120,
         },
     }
 
@@ -919,6 +798,120 @@ def init() -> None:
 
     console.print(f"[green]Configuracion creada:[/green] {config_path}")
     console.print("[dim]Edita el archivo para configurar tu modelo y API keys.[/dim]")
+
+
+@app.command()
+def usage(
+    json_output: bool = typer.Option(
+        False, "--json", help="Salida en formato JSON (machine-readable)."
+    ),
+) -> None:
+    """Muestra el uso diario y total de requests."""
+    from .usage_tracker import count_today, _load_usage
+
+    today_count = count_today()
+    data = _load_usage()
+    total = len(data.get("requests", []))
+    config = SeniorConfig.load()
+    max_per_day = config.cost.max_requests_per_day
+
+    if json_output:
+        _emit_json({
+            "command": "usage",
+            "success": True,
+            "today": today_count,
+            "total": total,
+            "max_per_day": max_per_day,
+            "remaining": (max_per_day - today_count) if max_per_day else None,
+            "requests": data.get("requests", []),
+            "timestamp": _dt.datetime.now().isoformat(),
+        })
+    else:
+        console.print()
+        console.print(Panel(
+            f"[bold]Hoy:[/bold] {today_count}"
+            f" / {max_per_day if max_per_day else 'ilimitado'} requests\n"
+            f"[bold]Total historico:[/bold] {total} requests\n"
+            f"[bold]Timeout:[/bold] {config.cost.timeout_seconds}s\n"
+            f"[bold]Fallback economico:[/bold] {'si' if config.cost.fallback_economic else 'no'}",
+            title="[bold cyan]SENIOR Usage[/bold cyan]",
+            border_style="cyan",
+        ))
+        console.print()
+
+
+@app.command()
+def config_show(
+    json_output: bool = typer.Option(
+        False, "--json", help="Salida en formato JSON (machine-readable)."
+    ),
+) -> None:
+    """Muestra la configuracion activa."""
+    config = SeniorConfig.load()
+
+    if json_output:
+        _emit_json({
+            "command": "config",
+            "success": True,
+            "default_provider": config.default_provider,
+            "default_model": config.default_model,
+            "fallback_provider": config.fallback_provider,
+            "providers": {
+                name: {"api_key_env": p.api_key_env, "model": p.model}
+                for name, p in config.providers.items()
+            },
+            "limits": {
+                "max_files": config.limits.max_files,
+                "max_chars_per_file": config.limits.max_chars_per_file,
+                "max_total_chars": config.limits.max_total_chars,
+            },
+            "context": {
+                "include_git_diff": config.context.include_git_diff,
+                "include_readme": config.context.include_readme,
+                "include_modified_files": config.context.include_modified_files,
+            },
+            "security": {
+                "sensitive_patterns": config.security.sensitive_patterns,
+            },
+            "cost": {
+                "max_requests_per_day": config.cost.max_requests_per_day,
+                "fallback_economic": config.cost.fallback_economic,
+                "timeout_seconds": config.cost.timeout_seconds,
+            },
+            "timestamp": _dt.datetime.now().isoformat(),
+        })
+    else:
+        console.print()
+        console.print(Panel(
+            f"[bold]Provider:[/bold] {config.default_provider} ({config.default_model})\n"
+            f"[bold]Fallback:[/bold] {config.fallback_provider or 'ninguno'}\n"
+            f"[bold]Limite diario:[/bold] {config.cost.max_requests_per_day or 'ilimitado'}\n"
+            f"[bold]Timeout:[/bold] {config.cost.timeout_seconds}s\n"
+            f"[bold]Max archivos:[/bold] {config.limits.max_files}\n"
+            f"[bold]Max chars total:[/bold] {config.limits.max_total_chars}\n"
+            f"[bold]Patrones sensibles:[/bold] {len(config.security.sensitive_patterns)}",
+            title="[bold cyan]SENIOR Config[/bold cyan]",
+            border_style="cyan",
+        ))
+        console.print()
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        from . import __version__
+        console.print(f"senior {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _main_callback(
+    version: bool = typer.Option(
+        False, "--version", "-v", help="Mostrar version y salir.",
+        callback=_version_callback, is_eager=True,
+    ),
+) -> None:
+    """Consultor externo de alto nivel para OpenCode."""
+    pass
 
 
 def main() -> None:
