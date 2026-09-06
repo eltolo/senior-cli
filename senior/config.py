@@ -82,6 +82,10 @@ class SeniorConfig:
     default_provider: str = "deepseek"
     default_model: str = "deepseek-reasoner"
     fallback_provider: Optional[str] = "openai"
+    # Cadena ordenada de fallbacks [segundo, tercero, ...]. Si esta definida,
+    # reemplaza a fallback_provider. El primero de la cadena se usa si el default
+    # falla; el ultimo es el recurso final (p.ej. gateway LiteLLM).
+    fallback_chain: List[str] = field(default_factory=list)
     providers: Dict[str, ProviderConfig] = field(default_factory=dict)
     limits: LimitsConfig = field(default_factory=LimitsConfig)
     context: ContextConfig = field(default_factory=ContextConfig)
@@ -111,6 +115,16 @@ class SeniorConfig:
                 name="anthropic",
                 api_key_env="ANTHROPIC_API_KEY",
                 model="claude-opus-4-20250514",
+            ),
+            "nvidia": ProviderConfig(
+                name="nvidia",
+                api_key_env="NVIDIA_API_KEY",
+                model="deepseek-ai/deepseek-v4-flash-0731",
+            ),
+            "gateway": ProviderConfig(
+                name="gateway",
+                api_key_env="LITELLM_MASTER_KEY",
+                model="senior-auto",
             ),
         }
         return cfg
@@ -148,6 +162,11 @@ class SeniorConfig:
         if "fallback_provider" in raw:
             fb = raw["fallback_provider"]
             cfg.fallback_provider = str(fb) if fb else None
+        if "fallback_chain" in raw:
+            chain = raw["fallback_chain"]
+            cfg.fallback_chain = [str(c) for c in chain if c] if chain else []
+        elif cfg.fallback_provider:
+            cfg.fallback_chain = [cfg.fallback_provider]
 
         # Providers
         raw_providers = raw.get("providers", {})

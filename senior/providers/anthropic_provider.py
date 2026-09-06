@@ -28,19 +28,23 @@ class AnthropicProvider(BaseProvider):
         temperature: float = 0.4,
         max_tokens: int = 4096,
         history_messages: Optional[List[Dict[str, str]]] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> str:
         messages: list[dict[str, str]] = []
         if history_messages:
             messages.extend(history_messages)
         messages.append({"role": "user", "content": user_prompt})
 
-        response = self._client.messages.create(
-            model=self.model,
-            system=system_prompt,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
+        kwargs = {
+            "model": self.model,
+            "system": system_prompt,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if timeout_seconds is not None:
+            kwargs["timeout"] = timeout_seconds
+        response = self._client.messages.create(**kwargs)
         # Anthropic devuelve una lista de content blocks
         parts: list[str] = []
         for block in response.content:

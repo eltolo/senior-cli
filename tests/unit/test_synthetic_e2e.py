@@ -45,6 +45,7 @@ class MockProvider(BaseProvider):
         temperature: float = 0.4,
         max_tokens: int = 4096,
         history_messages: Optional[List[Dict[str, str]]] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> str:
         self.call_count += 1
         self.last_system = system_prompt
@@ -71,12 +72,38 @@ class FailingMockProvider(BaseProvider):
         temperature: float = 0.4,
         max_tokens: int = 4096,
         history_messages: Optional[List[Dict[str, str]]] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> str:
         raise RuntimeError("Provider primario simulando fallo")
 
     @staticmethod
     def name() -> str:
         return "failing_mock"
+
+
+class SlowMockProvider(BaseProvider):
+    """Provider que simula timeout sin dormir de verdad."""
+
+    def __init__(self, api_key: str, model: str, **kwargs) -> None:
+        self.api_key = api_key
+        self.model = model
+
+    def chat(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.4,
+        max_tokens: int = 4096,
+        history_messages: Optional[List[Dict[str, str]]] = None,
+        timeout_seconds: Optional[float] = None,
+    ) -> str:
+        if timeout_seconds is not None and timeout_seconds < 5:
+            raise TimeoutError(f"timeout simulado en {timeout_seconds}s")
+        return "[SLOW] ok"
+
+    @staticmethod
+    def name() -> str:
+        return "slow_mock"
 
 
 # ------------------------------------------------------------------
@@ -161,6 +188,27 @@ class TestCallProviderWithMock:
 
         with patch.dict(_PROVIDER_REGISTRY, {
             "mock": lambda **kw: failing,
+            "mock_fallback": lambda **kw: success,
+        }):
+            from senior.main import _call_provider
+
+            result = _call_provider(
+                mock_config, "system", "user",
+                json_mode=False, command_name="ask"
+            )
+            assert result.fallback_used is True
+            assert result.provider == "mock_fallback"
+            assert "[MOCK]" in result.response
+
+    def test_call_provider_timeout_passed_and_fallbacks(self, mock_config, monkeypatch):
+        monkeypatch.setenv("MOCK_API_KEY", "fake-key")
+        monkeypatch.setenv("MOCK_FB_KEY", "fake-fb-key")
+        mock_config.cost.timeout_seconds = 1
+        slow = SlowMockProvider(api_key="fake", model="slow")
+        success = MockProvider(api_key="fake", model="ok")
+
+        with patch.dict(_PROVIDER_REGISTRY, {
+            "mock": lambda **kw: slow,
             "mock_fallback": lambda **kw: success,
         }):
             from senior.main import _call_provider
@@ -345,6 +393,33 @@ class TestProjectDirContext:
         assert any(f.path == "README.md" for f in ctx.files)
 
 
+class TestGrahamBibliotecarioContext:
+    """Verifica que SENIOR carga el contexto bibliotecario canónico de Graham."""
+
+    def test_bibliotecario_context_uses_canonical_query(self, monkeypatch):
+        from senior.main import _build_graham_bibliotecario_context, _GRAHAM_BIBLIOTECARIO_QUERY
+        from senior.graham import GrahamResult
+
+        calls = []
+
+        def fake_query_kb(topic, **kwargs):
+            calls.append((topic, kwargs))
+            return GrahamResult(
+                success=True,
+                query=topic,
+                total_hits=1,
+                truncado=False,
+                resultados=[{"archivo": "kb/estrategias/canonico.md", "titulo": "canonico", "snippet": "familias prometedoras"}],
+                version="v1",
+            )
+
+        monkeypatch.setattr("senior.main.query_kb", fake_query_kb)
+        ctx = _build_graham_bibliotecario_context()
+        assert ctx is not None
+        assert "CONTEXTO BIBLIOTECARIO DE GRAHAM" in ctx
+        assert calls and calls[0][0] == _GRAHAM_BIBLIOTECARIO_QUERY
+
+
 class TestJsonOutputFields:
     """Verifica que el JSON output incluye los campos nuevos."""
 
@@ -396,6 +471,40 @@ class TestJsonOutputFields:
             assert payload["success"] is True
             assert "project_dir" in payload
             assert payload["project_dir"] == str(tmp_project)
+            assert payload["full_diff"] is False
+
+    def test_context_json_allows_full_diff(self, mock_config, monkeypatch, tmp_project):
+        monkeypatch.chdir(tmp_project)
+
+        with patch("senior.main.SeniorConfig.load", return_value=mock_config):
+            from senior.main import app
+
+            runner = CliRunner()
+            result = runner.invoke(app, [
+                "context", "--json", "--full-diff",
+                "--project-dir", str(tmp_project),
+            ])
+
+            assert result.exit_code == 0, f"CLI failed: {result.output}"
+            payload = json.loads(result.output)
+            assert payload["success"] is True
+            assert payload["full_diff"] is True
+    def test_quant_loads_graham_bibliotecario_context(self, mock_config, monkeypatch, tmp_project):
+        monkeypatch.setenv("MOCK_API_KEY", "fake-key")
+        monkeypatch.chdir(tmp_project)
+        mock_instance = MockProvider(api_key="fake", model="mock-model")
+
+        with patch.dict(_PROVIDER_REGISTRY, {"mock": lambda **kw: mock_instance}):
+            with patch("senior.main.SeniorConfig.load", return_value=mock_config):
+                with patch("senior.main._build_graham_bibliotecario_context", return_value="AUTO_GRAHAM"):
+                    from senior.main import app
+
+                    runner = CliRunner()
+                    result = runner.invoke(app, ["quant", "critica esta estrategia", "--project-dir", str(tmp_project)])
+
+                    assert result.exit_code == 0, f"CLI failed: {result.output}"
+                    assert mock_instance.last_user is not None
+                    assert "AUTO_GRAHAM" in mock_instance.last_user
 
 
 class TestCostLimitBlocksCLI:

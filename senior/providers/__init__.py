@@ -8,11 +8,20 @@ from .base import BaseProvider
 from .openai_provider import OpenAIProvider
 from .anthropic_provider import AnthropicProvider
 from .deepseek_provider import DeepSeekProvider
+from .nvidia_provider import NvidiaProvider
+from .gateway_provider import GatewayProvider
 
 _PROVIDER_REGISTRY: Dict[str, Type[BaseProvider]] = {
     "openai": OpenAIProvider,
     "anthropic": AnthropicProvider,
     "deepseek": DeepSeekProvider,
+    # NVIDIA NIM + alias para alternar modelos sin editar config
+    "nvidia": NvidiaProvider,
+    "nvidia-kimi": NvidiaProvider,
+    "nvidia-step": NvidiaProvider,
+    "nvidia-minimax": NvidiaProvider,
+    # Gateway LiteLLM unificado (routing + fallbacks en el proxy)
+    "gateway": GatewayProvider,
 }
 
 

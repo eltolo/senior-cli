@@ -28,6 +28,7 @@ class OpenAIProvider(BaseProvider):
         temperature: float = 0.4,
         max_tokens: int = 4096,
         history_messages: Optional[List[Dict[str, str]]] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> str:
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system_prompt},
@@ -36,12 +37,15 @@ class OpenAIProvider(BaseProvider):
             messages.extend(history_messages)
         messages.append({"role": "user", "content": user_prompt})
 
-        response = self._client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
+        kwargs = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if timeout_seconds is not None:
+            kwargs["timeout"] = timeout_seconds
+        response = self._client.chat.completions.create(**kwargs)
         return response.choices[0].message.content or ""
 
     @staticmethod

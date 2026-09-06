@@ -27,6 +27,7 @@ class BaseProvider(abc.ABC):
         temperature: float = 0.4,
         max_tokens: int = 4096,
         history_messages: Optional[List[Dict[str, str]]] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> str:
         """
         Envia system + user prompt al modelo y retorna la respuesta texto.

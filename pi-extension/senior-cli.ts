@@ -22,6 +22,60 @@ import { Type } from "@earendil-works/pi-ai";
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const TIMEOUT_MS = 120_000; // 2 minutes — deepseek-reasoner can be slow
+const HTTP_TIMEOUT_MS = Number(process.env.SENIOR_TIMEOUT_S || "900") * 1000; // HTTP usa polling mas generoso
+const SENIOR_URL = (process.env.SENIOR_URL || "").replace(/\/+$/, "");
+const HTTP_POLL_MS = Number(process.env.SENIOR_POLL_INTERVAL || "3000");
+
+interface HttpExtra {
+	provider?: string;
+	project?: string;
+	session?: string;
+	user?: string;
+	project_dir?: string;
+	graham_context?: string;
+}
+
+async function httpConsult(
+	subcommand: string,
+	question: string,
+	extra: HttpExtra,
+): Promise<SeniorResult> {
+	try {
+		const created = await fetch(`${SENIOR_URL}/consulta`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				subcommand,
+				question,
+				provider: extra.provider || null,
+				project: extra.project || null,
+				session: extra.session || null,
+				user: extra.user || null,
+				graham_context: extra.graham_context || null,
+				project_dir: extra.project_dir || null,
+			}),
+		});
+		const body: any = await created.json();
+		if (!body.job_id) {
+			return { command: subcommand, success: false, error: body.error || "no job_id" };
+		}
+		const deadline = Date.now() + HTTP_TIMEOUT_MS;
+		while (Date.now() < deadline) {
+			const statusRes = await fetch(`${SENIOR_URL}/status/${body.job_id}`);
+			const status: any = await statusRes.json();
+			if (status.status === "done") {
+				return status.result || { command: subcommand, success: false, error: "sin resultado" };
+			}
+			if (status.status === "error") {
+				return { command: subcommand, success: false, error: status.error || "job error" };
+			}
+			await new Promise((r) => setTimeout(r, HTTP_POLL_MS));
+		}
+		return { command: subcommand, success: false, error: "HTTP timeout" };
+	} catch (e: any) {
+		return { command: subcommand, success: false, error: `HTTP consulta fallo: ${e.message || e}` };
+	}
+}
 
 interface SeniorResult {
 	command: string;
@@ -40,11 +94,13 @@ interface SeniorResult {
 }
 
 function runSenior(args: string[], cwd: string): SeniorResult {
-		const cliArgs = [...args, "--json"];
-		// Prefer the installed console script so Pi works outside this repository.
-		// SENIOR_CLI_COMMAND can point to a venv executable when needed.
+		const cliArgs = args.includes("--json") ? [...args] : [...args, "--json"];
+		// Resolve senior regardless of the spawning process PATH (subagents may not
+		// source bashrc/.profile). SENIOR_CLI_COMMAND can override the default.
 		const command = process.env.SENIOR_CLI_COMMAND || "senior";
-		const commandArgs = command === "senior"
+		// If resolved to the venv console script (not a python -m target), run it
+		// directly. If a bare "senior" (PATH lookup), also run directly.
+		const commandArgs = command.endsWith("/bin/senior") || command === "senior"
 			? cliArgs
 			: ["-m", "senior.main", ...cliArgs];
 
@@ -133,6 +189,15 @@ const seniorAskTool = defineTool({
 	}),
 
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		if (SENIOR_URL) {
+			const viaHttp = await httpConsult("ask", params.question, params as HttpExtra);
+			if (viaHttp.success) {
+				return {
+					content: [{ type: "text", text: formatResult(viaHttp) }],
+					details: viaHttp,
+				};
+			}
+		}
 		const args = ["ask", params.question, "--json"];
 		if (params.provider) args.push("--provider", params.provider);
 		if (params.project) args.push("--project", params.project);
@@ -177,6 +242,15 @@ const seniorQuantTool = defineTool({
 	}),
 
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		if (SENIOR_URL) {
+			const viaHttp = await httpConsult("quant", params.question, params as HttpExtra);
+			if (viaHttp.success) {
+				return {
+					content: [{ type: "text", text: formatResult(viaHttp) }],
+					details: viaHttp,
+				};
+			}
+		}
 		const args = ["quant", params.question, "--json"];
 		if (params.provider) args.push("--provider", params.provider);
 		if (params.project) args.push("--project", params.project);

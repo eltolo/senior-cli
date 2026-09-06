@@ -99,6 +99,14 @@ class TestCollectFiles:
         paths = [f.path for f in files]
         assert "README.md" in paths
 
+    def test_readme_can_be_excluded_via_config(self, tmp_project):
+        config = SeniorConfig.default()
+        config.context.include_readme = False
+        builder = ContextBuilder(config, project_dir=tmp_project)
+        files = builder._collect_files()
+        paths = [f.path for f in files]
+        assert "README.md" not in paths
+
     def test_custom_pattern_excludes_file(self, tmp_project):
         """Un patron custom excluye un archivo que normalmente pasaria."""
         (tmp_project / "binary.wasm").write_text("wasm binary", encoding="utf-8")
@@ -110,6 +118,11 @@ class TestCollectFiles:
         files = builder._collect_files()
         paths = [f.path for f in files]
         assert "binary.wasm" not in paths
+
+    def test_build_for_review_rejects_sensitive_file(self, config, tmp_project):
+        builder = ContextBuilder(config, project_dir=tmp_project)
+        with pytest.raises(PermissionError, match="sensible"):
+            builder.build_for_review(".env")
 
 
 class TestDiffFiltering:
@@ -176,6 +189,42 @@ diff --git a/README.md b/README.md
 """
         filtered = builder._filter_diff_sensitive(diff)
         assert filtered == ""
+
+    def test_git_diff_uses_current_changes_only(self, config, tmp_project, monkeypatch):
+        builder = ContextBuilder(config, project_dir=tmp_project)
+        calls = []
+
+        def fake_git_run(args):
+            calls.append(tuple(args))
+            if args == ["diff"]:
+                return "diff --git a/main.py b/main.py\n"
+            return ""
+
+        monkeypatch.setattr(builder, "_git_run", fake_git_run)
+        monkeypatch.setattr(builder, "_git_has_commits", lambda: True)
+        out = builder._git_diff()
+        assert "main.py" in out
+        assert calls == [("diff",)]
+
+    def test_git_diff_full_history_opt_in(self, config, tmp_project, monkeypatch):
+        builder = ContextBuilder(config, project_dir=tmp_project)
+        calls = []
+
+        def fake_git_run(args):
+            calls.append(tuple(args))
+            if args == ["diff", "HEAD~1"]:
+                return "diff --git a/old.py b/old.py\n"
+            if args == ["diff"]:
+                return ""
+            if args == ["diff", "--cached"]:
+                return ""
+            return ""
+
+        monkeypatch.setattr(builder, "_git_run", fake_git_run)
+        monkeypatch.setattr(builder, "_git_has_commits", lambda: True)
+        out = builder._git_diff(full_history=True)
+        assert "old.py" in out
+        assert calls[0] == ("diff", "HEAD~1")
 
 
 class TestConfigSecurity:

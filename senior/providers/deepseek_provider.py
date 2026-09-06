@@ -38,6 +38,7 @@ class DeepSeekProvider(OpenAIProvider):
         temperature: float = 0.4,
         max_tokens: int = 4096,
         history_messages: Optional[List[Dict[str, str]]] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> str:
         """
         DeepSeek-reasoner consume tokens del max_tokens en razonamiento interno.
@@ -65,6 +66,8 @@ class DeepSeekProvider(OpenAIProvider):
         if not is_reasoner:
             kwargs["temperature"] = temperature
 
+        if timeout_seconds is not None:
+            kwargs["timeout"] = timeout_seconds
         response = self._client.chat.completions.create(**kwargs)
         msg = response.choices[0].message
         content = msg.content or ""

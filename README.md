@@ -1,8 +1,8 @@
 # SENIOR CLI
 
-Consultor externo de alto nivel para OpenCode. Permite realizar consultas puntuales a modelos de razonamiento avanzado (OpenAI, DeepSeek, Anthropic) desde el entorno de desarrollo local, sin sustituir al modelo económico principal de codificación.
+Consultor externo de alto nivel para OpenCode. Permite realizar consultas puntuales a modelos de razonamiento avanzado (OpenAI, DeepSeek, Anthropic, NVIDIA NIM y gateway local) desde el entorno de desarrollo local, sin sustituir al modelo económico principal de codificación.
 
-**Proveedor principal:** DeepSeek (`deepseek-reasoner`) con **fallback automático** a OpenAI (`gpt-4o`) si el principal falla.
+**Proveedor principal:** DeepSeek (`deepseek-reasoner`) con **fallback automático** a OpenAI (`gpt-4o`) si el principal falla. También soporta perfiles `nvidia-*` y `gateway` para rutas locales/alternativas.
 
 ## Instalación
 
@@ -81,7 +81,30 @@ security:
 cost:
   max_requests_per_day: null   # null = sin límite; un número entero lo activa
   fallback_economic: true      # si false, no hace fallback a proveedor más caro
+
+# Política de cupo:
+# - cuenta cuando la consulta ya fue aceptada y entra a procesamiento
+# - no reintegra por timeout/fallo del provider
+# - errores locales previos a consultar nada no consumen cupo
 ```
+
+## Modalidad de trabajo con tickets
+
+Cuando este repo se trabaja por tandas, la regla es:
+
+1. Crear/actualizar el ticket en `tickets.json`.
+2. Hacer un cambio por vez.
+3. Ejecutar tests después de cada modificación.
+4. Registrar el evento en `~/shared/bita/` como índice.
+5. Cerrar el ticket solo con evidencia (tests + docs si aplica).
+
+¿Por qué?
+- trazabilidad: queda claro qué se hizo y por qué
+- control de riesgo: evita mezclar fixes grandes
+- auditabilidad: el estado vive en `tickets.json`, el detalle en docs y el índice en bita
+- continuidad: otro agente puede retomar sin reconstruir contexto
+
+Detalle operativo: `docs/proceso_tickets.md`.
 
 ## Comandos
 
@@ -99,6 +122,7 @@ senior ask "¿patrón repository aquí?" --project-dir /home/user/myapp --graham
 ### `senior quant`
 
 Consulta especializada en trading cuantitativo (BYMA / Merval).
+Carga automáticamente el contexto del **Graham bibliotecario** como base de memoria del ecosistema.
 
 ```bash
 senior quant "critica esta estrategia de momentum en Merval"
@@ -128,12 +152,26 @@ senior doc "crea un README para el módulo de datos"
 ```bash
 senior context
 senior context --no-diff
+senior context --full-diff
 senior context --project-dir /path/to/project --json
 ```
+
+- `--full-diff` agrega el diff histórico (`HEAD~1`) además de los cambios actuales.
+- Por defecto se priorizan solo los cambios actuales para ahorrar tokens.
 
 ### `senior graham`
 
 Consulta read-only al Knowledge Base canónico de Graham (servidor remoto `.89`) sobre trading, estrategias e hipótesis. No hace llamada al LLM — solo busca documentos `.md` y devuelve metadata + snippets.
+
+### `SENIOR API` + A2A relay
+
+```bash
+uvicorn server.senior_api:app --host 0.0.0.0 --port 8787
+```
+
+- `POST /a2a` acepta envelopes canónicos.
+- Si `to_agent == "graham"`, el relay usa `GRAHAM_API_BASE` y hace polling remoto.
+- El launcher canónico `S:/agentes/graham/launch_a2a.py` levanta ambos servicios juntos.
 
 ```bash
 senior graham "pairs trading" --json
@@ -157,6 +195,18 @@ senior graham "mean reversion" --no-snippet --json
 
 Crea el archivo de configuración por defecto en `~/.senior/config.yaml`.
 
+### `senior usage`
+
+Muestra consumo diario e histórico de requests.
+
+### `senior config-show`
+
+Muestra la configuración activa.
+
+### `senior --version`
+
+Imprime la versión instalada.
+
 ## Contexto Automático
 
 La herramienta detecta automáticamente:
@@ -178,6 +228,7 @@ OPENCODE.md
 CONTEXT.md
 docs/*.md
 tickets/*.md
+tickets.json
 labs/*.md
 ```
 
@@ -214,7 +265,9 @@ senior_cli/
     │   ├── __init__.py
     │   ├── base.py
     │   ├── openai_provider.py
-    │   └── anthropic_provider.py
+    │   ├── anthropic_provider.py
+    │   ├── nvidia_provider.py
+    │   └── gateway_provider.py
     └── prompts/
         ├── ask.md
         ├── quant.md
@@ -234,7 +287,7 @@ anthropic
 gitpython
 ```
 
-> **Nota:** DeepSeek usa el SDK de `openai` con `base_url` custom (`https://api.deepseek.com/v1`), no requiere un paquete adicional.
+> **Nota:** DeepSeek, NVIDIA NIM y el gateway local usan el SDK de `openai` con `base_url` custom (`https://api.deepseek.com/v1`, `https://integrate.api.nvidia.com/v1`, `http://127.0.0.1:4000/v1`). No requieren un paquete adicional.
 
 ## Salida JSON (--json)
 

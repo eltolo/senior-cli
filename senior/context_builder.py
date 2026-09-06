@@ -88,11 +88,11 @@ class ContextBuilder:
     # API publica
     # ------------------------------------------------------------------
 
-    def build(self) -> BuiltContext:
+    def build(self, full_diff: bool = False) -> BuiltContext:
         """Construye el contexto completo respetando limites."""
         project_name = self._detect_project_name()
         git_branch = self._git_current_branch()
-        git_diff = self._git_diff() if self.config.context.include_git_diff else ""
+        git_diff = self._git_diff(full_history=full_diff) if self.config.context.include_git_diff else ""
         stack_hints = self._detect_stack()
 
         files = self._collect_files()
@@ -123,13 +123,17 @@ class ContextBuilder:
         if not target.exists():
             raise FileNotFoundError(f"Archivo no encontrado: {file_path}")
 
+        rel = str(target.relative_to(self.project_dir)) if target.is_relative_to(self.project_dir) else str(target)
+        if self._is_sensitive(rel):
+            raise PermissionError(f"Archivo sensible excluido del contexto: {rel}")
+
         raw_content = target.read_text(encoding="utf-8", errors="replace")
         max_per = self.config.limits.max_chars_per_file
         truncated = len(raw_content) > max_per
         content = raw_content[:max_per] if truncated else raw_content
 
         entry = FileEntry(
-            path=str(target.relative_to(self.project_dir)) if target.is_relative_to(self.project_dir) else str(target),
+            path=rel,
             chars=len(content),
             truncated=truncated,
             content=content,
@@ -152,9 +156,10 @@ class ContextBuilder:
         branch = self._git_run(["branch", "--show-current"])
         return branch.strip() if branch else "(desconocida)"
 
-    def _git_diff(self) -> str:
-        # Diff de los ultimos cambios (staged + unstaged)
-        diff = self._git_run(["diff", "HEAD~1"]) if self._git_has_commits() else ""
+    def _git_diff(self, full_history: bool = False) -> str:
+        # Diff de los cambios actuales (unstaged + staged) por defecto.
+        # Si se pide full_history, agrega HEAD~1 como histórico opcional.
+        diff = self._git_run(["diff", "HEAD~1"]) if full_history and self._git_has_commits() else ""
         if not diff:
             diff = self._git_run(["diff"])
         if not diff:
@@ -296,6 +301,8 @@ class ContextBuilder:
 
         # 1) Archivos prioritarios por nombre
         for fname in PRIORITY_FILES:
+            if fname == "README.md" and not self.config.context.include_readme:
+                continue
             candidate = self.project_dir / fname
             if candidate.exists() and candidate.is_file():
                 rel = str(candidate.relative_to(self.project_dir))
@@ -315,6 +322,8 @@ class ContextBuilder:
             for p in self.project_dir.glob(pattern):
                 if p.is_file() and p.suffix == ".md":
                     rel = str(p.relative_to(self.project_dir))
+                    if rel == "README.md" and not self.config.context.include_readme:
+                        continue
                     if self._is_sensitive(rel):
                         continue
                     if self._is_gitignored(rel, gitignore_patterns):
@@ -330,6 +339,8 @@ class ContextBuilder:
                 candidate = self.project_dir / modpath
                 if candidate.exists() and candidate.is_file():
                     rel = str(candidate.relative_to(self.project_dir))
+                    if rel == "README.md" and not self.config.context.include_readme:
+                        continue
                     if self._is_sensitive(rel):
                         continue
                     if rel not in seen:

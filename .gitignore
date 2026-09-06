@@ -35,3 +35,8 @@ Desktop.ini
 # Test artifacts
 test_chat.db
 *.db
+_t*.json
+
+# Proyecto Período de desarrollo
+# Tickets internos y artefactos de test no van al repo público
+tickets.json
